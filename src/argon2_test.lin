@@ -1,0 +1,316 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun BytesToHex(data: List[U8]) -> String {
+	let hex = "0123456789abcdef"
+	let sb = StringBuilder.New()
+	var i: I64 = 0
+	for i < data.Len() {
+		let b = data[i] as I64
+		sb.AppendByte(hex.ByteAt(b >> 4 & 15))
+		sb.AppendByte(hex.ByteAt(b & 15))
+		i += 1
+	}
+	sb.Build()
+}
+
+fun RepeatByte(val: U8, count: I64) -> List[U8] {
+	let out: List[U8] = []
+	var i: I64 = 0
+	for i < count {
+		out.Push(val)
+		i += 1
+	}
+	out
+}
+
+fun MustBytes(t: ^testing.Test, res: List[U8] ! Argon2Error) -> List[U8] {
+	match res {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Error(e.ToString())
+			[]
+		}
+	}
+}
+
+fun MustString(t: ^testing.Test, res: String ! Argon2Error) -> String {
+	match res {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Error(e.ToString())
+			""
+		}
+	}
+}
+
+@Test
+fun TestBlake2bRfc7693Vectors(t: ^testing.Test) {
+	let empty: List[U8] = []
+	t.Equal(BytesToHex(MustBytes(t, Blake2b(empty, 64))), "786a02f742015903c6c6fd852552d272912f4740e15847618a86e217f71f5419d25e1031afee585313896444934eb04b903a685b1448b755d56f701afe9be2ce")
+
+	let abc = StringToBytes("abc")
+	t.Equal(BytesToHex(MustBytes(t, Blake2b(abc, 64))), "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923")
+
+	t.Equal(MustBytes(t, Blake2b(abc, 1)).Len(), 1)
+	t.Equal(BytesToHex(MustBytes(t, Blake2b(abc, 32))), "bddd813c634239723171ef3fee98579b94964e3bb1cb3e427262c8c068d52319")
+}
+
+@Test
+fun TestBlake2bKeyedAndIncremental(t: ^testing.Test) {
+	let key = RepeatByte(0x42 as U8, 32)
+	let msg = RepeatByte(0xAB as U8, 300)
+
+	let unkeyed = MustBytes(t, Blake2b(msg, 32))
+	let keyed = MustBytes(t, Blake2bKeyed(msg, key, 32))
+	t.Assert(!ConstantTimeEqual(unkeyed, keyed))
+
+	match Blake2bHasher.NewKeyed(key, 32) {
+		.Ok(h0) => {
+			var h = h0
+			var i: I64 = 0
+			for i < msg.Len() {
+				h.UpdateByte(msg[i])
+				i += 1
+			}
+			t.Assert(ConstantTimeEqual(keyed, h.Finalize()))
+		}
+		.Err(e) => t.Error(e.ToString())
+	}
+
+	let empty: List[U8] = []
+	t.Equal(MustBytes(t, Blake2bKeyed(empty, key, 32)).Len(), 32)
+
+	match Blake2b(empty, 0) {
+		.Ok(_) => t.Error("expected error for outLen=0")
+		.Err(_) => {}
+	}
+	match Blake2b(empty, 65) {
+		.Ok(_) => t.Error("expected error for outLen=65")
+		.Err(_) => {}
+	}
+	match Blake2bKeyed(empty, RepeatByte(1 as U8, 65), 32) {
+		.Ok(_) => t.Error("expected error for keyLen=65")
+		.Err(_) => {}
+	}
+}
+
+@Test
+fun TestBlake2bLongLengths(t: ^testing.Test) {
+	let data = StringToBytes("argon2-h-prime-test")
+	let lens: List[I64] = [4, 32, 64, 65, 96, 97, 128, 1024]
+	for n in lens {
+		t.Equal(MustBytes(t, Blake2bLong(data, n)).Len(), n)
+	}
+	match Blake2bLong(data, 0) {
+		.Ok(_) => t.Error("expected error for outLen=0")
+		.Err(_) => {}
+	}
+}
+
+@Test
+fun TestRfc9106Argon2dVector(t: ^testing.Test) {
+	// RFC 9106 Section 5.1
+	let password = RepeatByte(0x01 as U8, 32)
+	let salt = RepeatByte(0x02 as U8, 16)
+	let secret = RepeatByte(0x03 as U8, 8)
+	let ad = RepeatByte(0x04 as U8, 12)
+	let params = Params.New(.Argon2d, 32 as U32, 3 as U32, 4 as U32, 32 as U32)
+
+	let tag = MustBytes(t, HashRawWithOptions(password, salt, secret, ad, params))
+	t.Equal(BytesToHex(tag), "512b391b6f1162975371d30919734294f868e3be3984f3c1a13a4db9fabe4acb")
+}
+
+@Test
+fun TestRfc9106Argon2iVector(t: ^testing.Test) {
+	// RFC 9106 Section 5.2
+	let password = RepeatByte(0x01 as U8, 32)
+	let salt = RepeatByte(0x02 as U8, 16)
+	let secret = RepeatByte(0x03 as U8, 8)
+	let ad = RepeatByte(0x04 as U8, 12)
+	let params = Params.New(.Argon2i, 32 as U32, 3 as U32, 4 as U32, 32 as U32)
+
+	let tag = MustBytes(t, HashRawWithOptions(password, salt, secret, ad, params))
+	t.Equal(BytesToHex(tag), "c814d9d1dc7f37aa13f0d77f2494bda1c8de6b016dd388d29952a4c4672b6ce8")
+}
+
+@Test
+fun TestRfc9106Argon2idVector(t: ^testing.Test) {
+	// RFC 9106 Section 5.3
+	let password = RepeatByte(0x01 as U8, 32)
+	let salt = RepeatByte(0x02 as U8, 16)
+	let secret = RepeatByte(0x03 as U8, 8)
+	let ad = RepeatByte(0x04 as U8, 12)
+	let params = Params.New(.Argon2id, 32 as U32, 3 as U32, 4 as U32, 32 as U32)
+
+	let tag = MustBytes(t, HashRawWithOptions(password, salt, secret, ad, params))
+	t.Equal(BytesToHex(tag), "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659")
+}
+
+@Test
+fun TestMultiAddressBlockSegment(t: ^testing.Test) {
+	// m = 1024, p = 1 => segmentLength = 256 (> 128), exercises multiple address blocks
+	let pw = StringToBytes("segment-boundary-password")
+	let salt = StringToBytes("1234567890abcdef")
+	let paramsI = Params.New(.Argon2i, 1024 as U32, 2 as U32, 1 as U32, 32 as U32)
+	let paramsId = Params.New(.Argon2id, 1024 as U32, 2 as U32, 1 as U32, 32 as U32)
+
+	let h1 = MustBytes(t, DeriveKey(pw, salt, paramsI))
+	let h2 = MustBytes(t, HashRaw(pw, salt, paramsI))
+	t.Equal(h1.Len(), 32)
+	t.Assert(ConstantTimeEqual(h1, h2))
+
+	let hId = MustBytes(t, HashRaw(pw, salt, paramsId))
+	t.Equal(hId.Len(), 32)
+	t.Assert(!ConstantTimeEqual(h1, hId))
+}
+
+@Test
+fun TestPhcRoundTripAllVariants(t: ^testing.Test) {
+	let variants: List[Variant] = [.Argon2id, .Argon2i, .Argon2d]
+	let salt = StringToBytes("somesalt12345678")
+	for v in variants {
+		let params = Params.New(v, 64 as U32, 2 as U32, 2 as U32, 32 as U32)
+		let phcStr = MustString(t, HashPasswordWithSalt("correct horse battery staple", salt, params))
+		t.Assert(phcStr.StartsWith("$" + v.Name() + "$v=19$m=64,t=2,p=2$"))
+		let parts = SplitByte(phcStr, b'$')
+		t.Equal(parts.Len(), 6)
+		t.Assert(!parts[4].Contains("="))
+		t.Assert(!parts[5].Contains("="))
+
+		match DecodePHC(phcStr) {
+			.Ok(decoded) => {
+				t.Equal(decoded.variant.Name(), v.Name())
+				t.Equal(decoded.version, ARGON2_VERSION)
+				t.Equal(decoded.memoryKiB, 64 as U32)
+				t.Equal(decoded.iterations, 2 as U32)
+				t.Equal(decoded.parallelism, 2 as U32)
+				t.Assert(ConstantTimeEqual(decoded.salt, salt))
+				t.Equal(decoded.hash.Len(), 32)
+				t.Equal(MustString(t, EncodePHC(decoded)), phcStr)
+			}
+			.Err(e) => t.Error(e.ToString())
+		}
+
+		match VerifyPassword("correct horse battery staple", phcStr) {
+			.Ok(ok) => t.Assert(ok)
+			.Err(e) => t.Error(e.ToString())
+		}
+		match VerifyPassword("wrong password", phcStr) {
+			.Ok(ok) => t.Assert(!ok)
+			.Err(e) => t.Error(e.ToString())
+		}
+	}
+}
+
+@Test
+fun TestRandomSaltUniquenessAndHighLevelApi(t: ^testing.Test) {
+	let s1 = MustBytes(t, GenerateSalt(16))
+	let s2 = MustBytes(t, GenerateSalt(16))
+	t.Equal(s1.Len(), 16)
+	t.Equal(s2.Len(), 16)
+	t.Assert(!ConstantTimeEqual(s1, s2))
+
+	let fastParams = Params.New(.Argon2id, 64 as U32, 2 as U32, 1 as U32, 32 as U32)
+	let h1 = MustString(t, HashPasswordWithParams("my-secret-pass", fastParams))
+	let h2 = MustString(t, HashPasswordWithParams("my-secret-pass", fastParams))
+	t.Assert(h1 != h2)
+
+	match VerifyPassword("my-secret-pass", h1) {
+		.Ok(ok) => t.Assert(ok)
+		.Err(e) => t.Error(e.ToString())
+	}
+	match VerifyPassword("my-secret-pass", h2) {
+		.Ok(ok) => t.Assert(ok)
+		.Err(e) => t.Error(e.ToString())
+	}
+	match VerifyPassword("other-pass", h1) {
+		.Ok(ok) => t.Assert(!ok)
+		.Err(e) => t.Error(e.ToString())
+	}
+
+	let emptyHash = MustString(t, HashPasswordWithParams("", fastParams))
+	match VerifyPassword("", emptyHash) {
+		.Ok(ok) => t.Assert(ok)
+		.Err(e) => t.Error(e.ToString())
+	}
+	match VerifyPassword(" ", emptyHash) {
+		.Ok(ok) => t.Assert(!ok)
+		.Err(e) => t.Error(e.ToString())
+	}
+}
+
+@Test
+fun TestDefaultParamsHashAndVerify(t: ^testing.Test) {
+	let phc = MustString(t, HashPassword("default-params-test"))
+	t.Assert(phc.StartsWith("$argon2id$v=19$m=19456,t=2,p=1$"))
+	match VerifyPassword("default-params-test", phc) {
+		.Ok(ok) => t.Assert(ok)
+		.Err(e) => t.Error(e.ToString())
+	}
+	match VerifyPassword("wrong", phc) {
+		.Ok(ok) => t.Assert(!ok)
+		.Err(e) => t.Error(e.ToString())
+	}
+}
+
+@Test
+fun TestConstantTimeEqual(t: ^testing.Test) {
+	let a = StringToBytes("abcdef0123456789")
+	let b = StringToBytes("abcdef0123456789")
+	let c = StringToBytes("Xbcdef0123456789")
+	let d = StringToBytes("abcdef012345678X")
+	let e = StringToBytes("abcdef")
+	let empty1: List[U8] = []
+	let empty2: List[U8] = []
+
+	t.Assert(ConstantTimeEqual(a, b))
+	t.Assert(!ConstantTimeEqual(a, c))
+	t.Assert(!ConstantTimeEqual(a, d))
+	t.Assert(!ConstantTimeEqual(a, e))
+	t.Assert(ConstantTimeEqual(empty1, empty2))
+
+	t.Assert(ConstantTimeEqualSlices(b"hello", b"hello"))
+	t.Assert(!ConstantTimeEqualSlices(b"hello", b"hellx"))
+	t.Assert(!ConstantTimeEqualSlices(b"hello", b"hell"))
+}
+
+@Test
+fun TestInvalidParamsAndPhcErrors(t: ^testing.Test) {
+	let pw = StringToBytes("pw")
+	let salt = StringToBytes("12345678")
+
+	match HashRaw(pw, salt, Params.New(.Argon2id, 64 as U32, 1 as U32, 0 as U32, 32 as U32)) {
+		.Ok(_) => t.Error("expected error for p=0")
+		.Err(_) => {}
+	}
+	match HashRaw(pw, salt, Params.New(.Argon2id, 64 as U32, 0 as U32, 1 as U32, 32 as U32)) {
+		.Ok(_) => t.Error("expected error for t=0")
+		.Err(_) => {}
+	}
+	match HashRaw(pw, salt, Params.New(.Argon2id, 64 as U32, 1 as U32, 1 as U32, 3 as U32)) {
+		.Ok(_) => t.Error("expected error for tagLen=3")
+		.Err(_) => {}
+	}
+	match HashRaw(pw, salt, Params.New(.Argon2id, 15 as U32, 1 as U32, 2 as U32, 32 as U32)) {
+		.Ok(_) => t.Error("expected error for m < 8*p")
+		.Err(_) => {}
+	}
+	match HashRaw(pw, StringToBytes("short"), Params.New(.Argon2id, 64 as U32, 1 as U32, 1 as U32, 32 as U32)) {
+		.Ok(_) => t.Error("expected error for salt < 8 bytes")
+		.Err(_) => {}
+	}
+	match GenerateSalt(4) {
+		.Ok(_) => t.Error("expected error for GenerateSalt(4)")
+		.Err(_) => {}
+	}
+
+	let badPhcs: List[String] = ["", "argon2id$v=19$m=64,t=2,p=1$c29tZXNhbHQ$YWJjZGVm", "$argon2id$v=19$m=64,t=2,p=1$c29tZXNhbHQ", "$argon2x$v=19$m=64,t=2,p=1$c29tZXNhbHQ$YWJjZGVm", "$argon2id$v=16$m=64,t=2,p=1$c29tZXNhbHQ$YWJjZGVm", "$argon2id$ver=19$m=64,t=2,p=1$c29tZXNhbHQ$YWJjZGVm", "$argon2id$v=19$t=2,m=64,p=1$c29tZXNhbHQ$YWJjZGVm", "$argon2id$v=19$m=064,t=2,p=1$c29tZXNhbHQ$YWJjZGVm", "$argon2id$v=19$m=4,t=2,p=1$c29tZXNhbHQ$YWJjZGVm", "$argon2id$v=19$m=64,t=2,p=1$c29tZXNhbHQ=$YWJjZGVm", "$argon2id$v=19$m=64,t=2,p=1$c29tZXNhbHQ!$YWJjZGVm", "$argon2id$v=19$m=64,t=2,p=1$c29tZXNhbH$YWJjZGVm", "$argon2id$v=19$m=64,t=2,p=1$c29tZQ$YWJjZGVm", "$argon2id$v=19$m=64,t=2,p=1$c29tZXNhbHQ$YWJj"]
+	for bad in badPhcs {
+		match DecodePHC(bad) {
+			.Ok(_) => t.Error("expected DecodePHC error for: ${bad}")
+			.Err(_) => {}
+		}
+	}
+}

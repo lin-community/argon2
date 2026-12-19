@@ -1,0 +1,555 @@
+//! Pure-Lin RFC 9106 Argon2id / Argon2i / Argon2d password hashing and key derivation library.
+
+import std.rand
+
+/// RFC 9106 Argon2 version number (`0x13` = 19).
+pub const ARGON2_VERSION: U32 = 0x13 as U32
+
+const ARGON2_SYNC_POINTS: I64 = 4
+const ARGON2_BLOCK_U64S: I64 = 128
+
+/// Argon2 algorithm variant defined by RFC 9106.
+pub enum Variant {
+	Argon2d
+	Argon2i
+	Argon2id
+}
+
+def Variant {
+	/// Returns the RFC 9106 numeric type code (`0` = d, `1` = i, `2` = id).
+	pub fun TypeCode(self) -> U32 {
+		match self {
+			.Argon2d => 0 as U32
+			.Argon2i => 1 as U32
+			.Argon2id => 2 as U32
+		}
+	}
+
+	/// Returns the lowercase PHC identifier string (`"argon2d"`, `"argon2i"`, `"argon2id"`).
+
+	pub fun Name(self) -> String {
+		match self {
+			.Argon2d => "argon2d"
+			.Argon2i => "argon2i"
+			.Argon2id => "argon2id"
+		}
+	}
+
+	/// Parses a PHC variant identifier string.
+
+	pub fun Parse(s: String) -> Variant ! Argon2Error {
+		if s == "argon2id" { return .Ok(.Argon2id) }
+		if s == "argon2i" { return .Ok(.Argon2i) }
+		if s == "argon2d" { return .Ok(.Argon2d) }
+		.Err(.InvalidPhc("phc: unknown argon2 variant"))
+	}
+}
+
+/// Errors returned by Argon2 hashing, verification, and PHC operations.
+pub enum Argon2Error {
+	InvalidParams(String)
+	InvalidPhc(String)
+	RandError(String)
+}
+
+def Argon2Error: ToString {
+	pub fun ToString(self) -> String {
+		match self {
+			.InvalidParams(msg) => "InvalidParams: ${msg}"
+			.InvalidPhc(msg) => "InvalidPhc: ${msg}"
+			.RandError(msg) => "RandError: ${msg}"
+		}
+	}
+}
+
+/// Configuration parameters for Argon2 hashing and key derivation.
+pub struct Params {
+	pub variant: Variant
+	pub memoryKiB: U32
+	pub iterations: U32
+	pub parallelism: U32
+	pub tagLen: U32
+	pub saltLen: U32
+}
+
+def Params {
+	/// Returns OWASP-recommended default Argon2id parameters:
+	/// `m = 19456` KiB (19 MiB), `t = 2`, `p = 1`, `tagLen = 32`, `saltLen = 16`.
+	pub fun Default() -> Params {
+		Params{
+			variant: .Argon2id
+			memoryKiB: 19456 as U32
+			iterations: 2 as U32
+			parallelism: 1 as U32
+			tagLen: 32 as U32
+			saltLen: 16 as U32
+		}
+	}
+
+	/// Creates a custom `Params` configuration with `saltLen = 16`.
+
+	pub fun New(variant: Variant, memoryKiB: U32, iterations: U32, parallelism: U32, tagLen: U32) -> Params {
+		Params{
+			variant: variant
+			memoryKiB: memoryKiB
+			iterations: iterations
+			parallelism: parallelism
+			tagLen: tagLen
+			saltLen: 16 as U32
+		}
+	}
+
+	/// Validates parameters against RFC 9106 constraints.
+
+	pub fun Validate(self) -> Unit ! Argon2Error {
+		let p = self.parallelism as U64
+		let m = self.memoryKiB as U64
+		let t = self.iterations as U64
+		let tagLen = self.tagLen as U64
+		if p < 1 as U64 || p > 0xFFFFFF as U64 {
+			return .Err(.InvalidParams("argon2: parallelism must be in 1..16777215"))
+		}
+		if t < 1 as U64 {
+			return .Err(.InvalidParams("argon2: iterations must be >= 1"))
+		}
+		if tagLen < 4 as U64 {
+			return .Err(.InvalidParams("argon2: tag length must be >= 4"))
+		}
+		if m < 8 as U64 * p {
+			return .Err(.InvalidParams("argon2: memoryKiB must be >= 8 * parallelism"))
+		}
+		.Ok(.())
+	}
+}
+
+/// Converts a UTF-8 `String` into a `List[U8]` of its raw bytes.
+pub fun StringToBytes(s: String) -> List[U8] {
+	let out: List[U8] = []
+	var i: I64 = 0
+	let n = s.Len()
+	for i < n {
+		out.Push(s.ByteAt(i))
+		i += 1
+	}
+	out
+}
+
+fun Argon2GB(var a: U64, var b: U64, var c: U64, var d: U64) {
+	let mask32 = 0xFFFFFFFF as U64
+	let two = 2 as U64
+	a = a + b + two * (a & mask32) * (b & mask32)
+	d = Rotr64(d ^ a, 32 as U64)
+	c = c + d + two * (c & mask32) * (d & mask32)
+	b = Rotr64(b ^ c, 24 as U64)
+	a = a + b + two * (a & mask32) * (b & mask32)
+	d = Rotr64(d ^ a, 16 as U64)
+	c = c + d + two * (c & mask32) * (d & mask32)
+	b = Rotr64(b ^ c, 63 as U64)
+}
+
+fun Blake2bRoundBlock(var v: Array[U64, 128], i0: I64, i1: I64, i2: I64, i3: I64, i4: I64, i5: I64, i6: I64, i7: I64, i8: I64, i9: I64, i10: I64, i11: I64, i12: I64, i13: I64, i14: I64, i15: I64) {
+	var v0 = v[i0]
+	var v1 = v[i1]
+	var v2 = v[i2]
+	var v3 = v[i3]
+	var v4 = v[i4]
+	var v5 = v[i5]
+	var v6 = v[i6]
+	var v7 = v[i7]
+	var v8 = v[i8]
+	var v9 = v[i9]
+	var v10 = v[i10]
+	var v11 = v[i11]
+	var v12 = v[i12]
+	var v13 = v[i13]
+	var v14 = v[i14]
+	var v15 = v[i15]
+
+	Argon2GB(var v0, var v4, var v8, var v12)
+	Argon2GB(var v1, var v5, var v9, var v13)
+	Argon2GB(var v2, var v6, var v10, var v14)
+	Argon2GB(var v3, var v7, var v11, var v15)
+	Argon2GB(var v0, var v5, var v10, var v15)
+	Argon2GB(var v1, var v6, var v11, var v12)
+	Argon2GB(var v2, var v7, var v8, var v13)
+	Argon2GB(var v3, var v4, var v9, var v14)
+
+	v.Set(i0, v0)
+	v.Set(i1, v1)
+	v.Set(i2, v2)
+	v.Set(i3, v3)
+	v.Set(i4, v4)
+	v.Set(i5, v5)
+	v.Set(i6, v6)
+	v.Set(i7, v7)
+	v.Set(i8, v8)
+	v.Set(i9, v9)
+	v.Set(i10, v10)
+	v.Set(i11, v11)
+	v.Set(i12, v12)
+	v.Set(i13, v13)
+	v.Set(i14, v14)
+	v.Set(i15, v15)
+}
+
+/// Applies the RFC 9106 compression function `G(x, y)` into `out`.
+fun CompressBlock(x: Array[U64, 128], y: Array[U64, 128]) -> Array[U64, 128] {
+	var r: Array[U64, 128] = Array.Zero()
+	var z: Array[U64, 128] = Array.Zero()
+	var i: I64 = 0
+	for i < 128 {
+		let v = x[i] ^ y[i]
+		r.Set(i, v)
+		z.Set(i, v)
+		i += 1
+	}
+
+	// Row-wise permutation P on 8 rows of 16 U64 words
+	var row: I64 = 0
+	for row < 8 {
+		let b = row * 16
+		Blake2bRoundBlock(var z, b, b + 1, b + 2, b + 3, b + 4, b + 5, b + 6, b + 7, b + 8, b + 9, b + 10, b + 11, b + 12, b + 13, b + 14, b + 15)
+		row += 1
+	}
+
+	// Column-wise permutation P on 8 columns of 16 U64 words (pairs of U64 per row)
+	var col: I64 = 0
+	for col < 8 {
+		let c = col * 2
+		Blake2bRoundBlock(var z, c, c + 1, c + 16, c + 17, c + 32, c + 33, c + 48, c + 49, c + 64, c + 65, c + 80, c + 81, c + 96, c + 97, c + 112, c + 113)
+		col += 1
+	}
+
+	var out: Array[U64, 128] = Array.Zero()
+	i = 0
+	for i < 128 {
+		out.Set(i, z[i] ^ r[i])
+		i += 1
+	}
+	out
+}
+
+/// Applies `G(mem[prevBlock], mem[refBlock])` and writes (or XORs if `xorDst`) into `mem[dstBlock]`.
+fun FillBlock(mem: List[U64], prevBlock: I64, refBlock: I64, dstBlock: I64, xorDst: Bool) {
+	let prevOff = prevBlock * ARGON2_BLOCK_U64S
+	let refOff = refBlock * ARGON2_BLOCK_U64S
+	let dstOff = dstBlock * ARGON2_BLOCK_U64S
+
+	var r: Array[U64, 128] = Array.Zero()
+	var z: Array[U64, 128] = Array.Zero()
+	var i: I64 = 0
+	for i < 128 {
+		let v = mem[prevOff + i] ^ mem[refOff + i]
+		r.Set(i, v)
+		z.Set(i, v)
+		i += 1
+	}
+
+	var row: I64 = 0
+	for row < 8 {
+		let b = row * 16
+		Blake2bRoundBlock(var z, b, b + 1, b + 2, b + 3, b + 4, b + 5, b + 6, b + 7, b + 8, b + 9, b + 10, b + 11, b + 12, b + 13, b + 14, b + 15)
+		row += 1
+	}
+
+	var col: I64 = 0
+	for col < 8 {
+		let c = col * 2
+		Blake2bRoundBlock(var z, c, c + 1, c + 16, c + 17, c + 32, c + 33, c + 48, c + 49, c + 64, c + 65, c + 80, c + 81, c + 96, c + 97, c + 112, c + 113)
+		col += 1
+	}
+
+	if xorDst {
+		i = 0
+		for i < 128 {
+			mem.Set(dstOff + i, mem[dstOff + i] ^ z[i] ^ r[i])
+			i += 1
+		}
+	} else {
+		i = 0
+		for i < 128 {
+			mem.Set(dstOff + i, z[i] ^ r[i])
+			i += 1
+		}
+	}
+}
+
+fun NextAddresses(var addrBlock: Array[U64, 128], var inputBlock: Array[U64, 128], zeroBlock: Array[U64, 128]) {
+	inputBlock.Set(6, inputBlock[6] + 1 as U64)
+	let tmp = CompressBlock(zeroBlock, inputBlock)
+	addrBlock = CompressBlock(zeroBlock, tmp)
+}
+
+fun ComputeRefIndex(pass: I64, slice: I64, index: I64, sameLane: Bool, laneLength: I64, segmentLength: I64, j1: U64) -> I64 {
+	var refAreaSize: U64 = 0 as U64
+	if pass == 0 {
+		if slice == 0 {
+			refAreaSize = (index - 1) as U64
+		} else if sameLane {
+			refAreaSize = (slice * segmentLength + index - 1) as U64
+		} else {
+			let sub = if index == 0 { 1 } else { 0 }
+			refAreaSize = (slice * segmentLength - sub) as U64
+		}
+	} else {
+		if sameLane {
+			refAreaSize = (laneLength - segmentLength + index - 1) as U64
+		} else {
+			let sub = if index == 0 { 1 } else { 0 }
+			refAreaSize = (laneLength - segmentLength - sub) as U64
+		}
+	}
+
+	let x = j1 * j1 >> 32 as U64
+	let y = refAreaSize * x >> 32 as U64
+	let relPos = refAreaSize - 1 as U64 - y
+
+	var startPos: U64 = 0 as U64
+	if pass != 0 {
+		if slice != ARGON2_SYNC_POINTS - 1 {
+			startPos = ((slice + 1) * segmentLength) as U64
+		}
+	}
+	((startPos + relPos) % laneLength as U64) as I64
+}
+
+fun WriteBytesAsBlock(mem: List[U64], blockIdx: I64, raw: List[U8]) {
+	let off = blockIdx * ARGON2_BLOCK_U64S
+	var i: I64 = 0
+	for i < 128 {
+		let b = i * 8
+		let word = raw[b] as U64 | raw[b + 1] as U64 << 8 as U64 | raw[b + 2] as U64 << 16 as U64 | raw[b + 3] as U64 << 24 as U64 | raw[b + 4] as U64 << 32 as U64 | raw[b + 5] as U64 << 40 as U64 | raw[b + 6] as U64 << 48 as U64 | raw[b + 7] as U64 << 56 as U64
+		mem.Set(off + i, word)
+		i += 1
+	}
+}
+
+/// Computes raw Argon2 output bytes with optional secret key `K` and associated data `X` (RFC 9106).
+pub fun HashRawWithOptions(password: List[U8], salt: List[U8], secret: List[U8], associatedData: List[U8], params: Params) -> List[U8] ! Argon2Error {
+	try params.Validate()
+	if salt.Len() < 8 {
+		return .Err(.InvalidParams("argon2: salt must be at least 8 bytes"))
+	}
+
+	let lanes = params.parallelism as I64
+	let passes = params.iterations as I64
+	let tagLen = params.tagLen as I64
+
+	// RFC 9106 geometry
+	let memoryBlocks = params.memoryKiB as I64 / (ARGON2_SYNC_POINTS * lanes) * (ARGON2_SYNC_POINTS * lanes)
+	let laneLength = memoryBlocks / lanes
+	let segmentLength = laneLength / ARGON2_SYNC_POINTS
+
+	// Step 1: Compute H_0 (64 bytes)
+	var h0Hasher = try Blake2bHasher.New(64)
+	h0Hasher.UpdateU32LE(params.parallelism)
+	h0Hasher.UpdateU32LE(params.tagLen)
+	h0Hasher.UpdateU32LE(params.memoryKiB)
+	h0Hasher.UpdateU32LE(params.iterations)
+	h0Hasher.UpdateU32LE(ARGON2_VERSION)
+	h0Hasher.UpdateU32LE(params.variant.TypeCode())
+	h0Hasher.UpdateU32LE(password.Len() as U32)
+	h0Hasher.Update(password)
+	h0Hasher.UpdateU32LE(salt.Len() as U32)
+	h0Hasher.Update(salt)
+	h0Hasher.UpdateU32LE(secret.Len() as U32)
+	h0Hasher.Update(secret)
+	h0Hasher.UpdateU32LE(associatedData.Len() as U32)
+	h0Hasher.Update(associatedData)
+	let h0 = h0Hasher.Finalize()
+
+	// Allocate memory matrix: memoryBlocks * 128 U64 words
+	let totalWords = memoryBlocks * ARGON2_BLOCK_U64S
+	let mem: List[U64] = []
+	var wi: I64 = 0
+	for wi < totalWords {
+		mem.Push(0 as U64)
+		wi += 1
+	}
+
+	// Step 2: Initialize first two blocks of each lane
+	var lane: I64 = 0
+	for lane < lanes {
+		let seed0: List[U8] = []
+		var k: I64 = 0
+		for k < 64 {
+			seed0.Push(h0[k])
+			k += 1
+		}
+		// LE32(0) || LE32(lane)
+		seed0.Push(0 as U8)
+		seed0.Push(0 as U8)
+		seed0.Push(0 as U8)
+		seed0.Push(0 as U8)
+		let l32 = lane as U32
+		seed0.Push((l32 & 0xFF as U32) as U8)
+		seed0.Push((l32 >> 8 as U32 & 0xFF as U32) as U8)
+		seed0.Push((l32 >> 16 as U32 & 0xFF as U32) as U8)
+		seed0.Push((l32 >> 24 as U32 & 0xFF as U32) as U8)
+
+		let b0 = try Blake2bLong(seed0, 1024)
+		WriteBytesAsBlock(mem, lane * laneLength, b0)
+
+		// LE32(1) || LE32(lane)
+		seed0.Set(64, 1 as U8)
+		let b1 = try Blake2bLong(seed0, 1024)
+		WriteBytesAsBlock(mem, lane * laneLength + 1, b1)
+
+		lane += 1
+	}
+
+	// Step 3: Fill memory blocks
+	let zeroBlock: Array[U64, 128] = Array.Zero()
+	var pass: I64 = 0
+	for pass < passes {
+		var slice: I64 = 0
+		for slice < ARGON2_SYNC_POINTS {
+			lane = 0
+			for lane < lanes {
+				let dataIndependent = match params.variant {
+					.Argon2i => true
+					.Argon2id => pass == 0 && slice < 2
+					.Argon2d => false
+				}
+
+				var inputBlock: Array[U64, 128] = Array.Zero()
+				var addrBlock: Array[U64, 128] = Array.Zero()
+				if dataIndependent {
+					inputBlock.Set(0, pass as U64)
+					inputBlock.Set(1, lane as U64)
+					inputBlock.Set(2, slice as U64)
+					inputBlock.Set(3, memoryBlocks as U64)
+					inputBlock.Set(4, passes as U64)
+					inputBlock.Set(5, params.variant.TypeCode() as U64)
+					if pass == 0 && slice == 0 {
+						NextAddresses(var addrBlock, var inputBlock, zeroBlock)
+					}
+				}
+
+				let startIdx = if pass == 0 && slice == 0 { 2 } else { 0 }
+				var idx = startIdx
+				for idx < segmentLength {
+					let currOffset = lane * laneLength + slice * segmentLength + idx
+					let prevOffset = if slice == 0 && idx == 0 { lane * laneLength + laneLength - 1 } else { currOffset - 1 }
+
+					var pseudoRand: U64 = 0 as U64
+					if dataIndependent {
+						if idx % ARGON2_BLOCK_U64S == 0 {
+							NextAddresses(var addrBlock, var inputBlock, zeroBlock)
+						}
+						pseudoRand = addrBlock[idx % ARGON2_BLOCK_U64S]
+					} else {
+						pseudoRand = mem[prevOffset * ARGON2_BLOCK_U64S]
+					}
+
+					let j1 = pseudoRand & 0xFFFFFFFF as U64
+					let j2 = pseudoRand >> 32 as U64 & 0xFFFFFFFF as U64
+					let refLane = if pass == 0 && slice == 0 { lane } else { (j2 % lanes as U64) as I64 }
+
+					let refIdx = ComputeRefIndex(pass, slice, idx, refLane == lane, laneLength, segmentLength, j1)
+					let refOffset = refLane * laneLength + refIdx
+					FillBlock(mem, prevOffset, refOffset, currOffset, pass > 0)
+
+					idx += 1
+				}
+				lane += 1
+			}
+			slice += 1
+		}
+		pass += 1
+	}
+
+	// Step 4: Finalization — XOR last block of every lane
+	var finalBlock: Array[U64, 128] = Array.Zero()
+	lane = 0
+	for lane < lanes {
+		let lastOff = (lane * laneLength + laneLength - 1) * ARGON2_BLOCK_U64S
+		var i: I64 = 0
+		for i < 128 {
+			finalBlock.Set(i, finalBlock[i] ^ mem[lastOff + i])
+			i += 1
+		}
+		lane += 1
+	}
+
+	let finalBytes: List[U8] = []
+	var fi: I64 = 0
+	for fi < 128 {
+		let word = finalBlock[fi]
+		finalBytes.Push((word & 0xFF as U64) as U8)
+		finalBytes.Push((word >> 8 as U64 & 0xFF as U64) as U8)
+		finalBytes.Push((word >> 16 as U64 & 0xFF as U64) as U8)
+		finalBytes.Push((word >> 24 as U64 & 0xFF as U64) as U8)
+		finalBytes.Push((word >> 32 as U64 & 0xFF as U64) as U8)
+		finalBytes.Push((word >> 40 as U64 & 0xFF as U64) as U8)
+		finalBytes.Push((word >> 48 as U64 & 0xFF as U64) as U8)
+		finalBytes.Push((word >> 56 as U64 & 0xFF as U64) as U8)
+		fi += 1
+	}
+
+	Blake2bLong(finalBytes, tagLen)
+}
+
+/// Computes raw Argon2 hash bytes for `password` and `salt` using `params`.
+pub fun HashRaw(password: List[U8], salt: List[U8], params: Params) -> List[U8] ! Argon2Error {
+	let empty: List[U8] = []
+	HashRawWithOptions(password, salt, empty, empty, params)
+}
+
+/// Derives a cryptographic key from `password` and `salt` using Argon2 (alias for `HashRaw`).
+pub fun DeriveKey(password: List[U8], salt: List[U8], params: Params) -> List[U8] ! Argon2Error {
+	HashRaw(password, salt, params)
+}
+
+/// Generates `len` cryptographically secure random salt bytes using `std.rand.RandomBytes`.
+pub fun GenerateSalt(len: I64) -> List[U8] ! Argon2Error {
+	if len < 8 { return .Err(.InvalidParams("argon2: salt length must be >= 8")) }
+	match rand.RandomBytes(len) {
+		.Ok(bytes) => .Ok(bytes)
+		.Err(e) => .Err(.RandError(e.ToString()))
+	}
+}
+
+/// Hashes `password` with a caller-provided `salt` and `params`, returning a PHC string.
+pub fun HashPasswordWithSalt(password: String, salt: List[U8], params: Params) -> String ! Argon2Error {
+	let pwBytes = StringToBytes(password)
+	let hash = try HashRaw(pwBytes, salt, params)
+	let phc = PhcHash{
+		variant: params.variant
+		version: ARGON2_VERSION
+		memoryKiB: params.memoryKiB
+		iterations: params.iterations
+		parallelism: params.parallelism
+		salt: salt
+		hash: hash
+	}
+	EncodePHC(phc)
+}
+
+/// Hashes `password` with a fresh OS CSPRNG salt and custom `params`, returning a PHC string.
+pub fun HashPasswordWithParams(password: String, params: Params) -> String ! Argon2Error {
+	try params.Validate()
+	let salt = try GenerateSalt(params.saltLen as I64)
+	HashPasswordWithSalt(password, salt, params)
+}
+
+/// Hashes `password` with `Params.Default()` and a fresh 16-byte CSPRNG salt, returning a PHC string.
+pub fun HashPassword(password: String) -> String ! Argon2Error {
+	HashPasswordWithParams(password, Params.Default())
+}
+
+/// Verifies `password` against a PHC-encoded Argon2 hash string using constant-time comparison.
+pub fun VerifyPassword(password: String, phcString: String) -> Bool ! Argon2Error {
+	let decoded = try DecodePHC(phcString)
+	let params = Params{
+		variant: decoded.variant
+		memoryKiB: decoded.memoryKiB
+		iterations: decoded.iterations
+		parallelism: decoded.parallelism
+		tagLen: decoded.hash.Len() as U32
+		saltLen: decoded.salt.Len() as U32
+	}
+	let pwBytes = StringToBytes(password)
+	let computed = try HashRaw(pwBytes, decoded.salt, params)
+	.Ok(ConstantTimeEqual(computed, decoded.hash))
+}

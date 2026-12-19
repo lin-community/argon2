@@ -1,0 +1,266 @@
+//! PHC string format encoding/decoding, strict unpadded Base64, and constant-time comparison.
+
+/// Compares two byte lists in constant time (when lengths match) to prevent timing side-channels.
+pub fun ConstantTimeEqual(a: List[U8], b: List[U8]) -> Bool {
+	if a.Len() != b.Len() { return false }
+	var diff: U8 = 0 as U8
+	var i: I64 = 0
+	let n = a.Len()
+	for i < n {
+		diff = diff | a[i] ^ b[i]
+		i += 1
+	}
+	diff == 0 as U8
+}
+
+/// Compares two byte slices in constant time (when lengths match) to prevent timing side-channels.
+pub fun ConstantTimeEqualSlices(a: Slice[U8], b: Slice[U8]) -> Bool {
+	if a.Len() != b.Len() { return false }
+	var diff: U8 = 0 as U8
+	var i: I64 = 0
+	let n = a.Len()
+	for i < n {
+		diff = diff | a[i] ^ b[i]
+		i += 1
+	}
+	diff == 0 as U8
+}
+
+/// Encodes bytes using standard Base64 alphabet (`+`, `/`) without `=` padding (PHC format).
+fun Base64NoPadEncode(data: List[U8]) -> String {
+	let alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	let sb = StringBuilder.New()
+	let n = data.Len()
+	var i: I64 = 0
+	for i < n {
+		let b0 = data[i] as I64
+		let has1 = i + 1 < n
+		let has2 = i + 2 < n
+		let b1 = if has1 { data[i + 1] as I64 } else { 0 }
+		let b2 = if has2 { data[i + 2] as I64 } else { 0 }
+		let trip = b0 << 16 | b1 << 8 | b2
+		sb.AppendByte(alpha.ByteAt(trip >> 18 & 63))
+		sb.AppendByte(alpha.ByteAt(trip >> 12 & 63))
+		if has1 {
+			sb.AppendByte(alpha.ByteAt(trip >> 6 & 63))
+		}
+		if has2 {
+			sb.AppendByte(alpha.ByteAt(trip & 63))
+		}
+		i += 3
+	}
+	sb.Build()
+}
+
+fun Base64StdVal(b: U8) -> I64 {
+	if b >= b'A' && b <= b'Z' { return (b - b'A') as I64 }
+	if b >= b'a' && b <= b'z' { return (b - b'a') as I64 + 26 }
+	if b >= b'0' && b <= b'9' { return (b - b'0') as I64 + 52 }
+	if b == b'+' { return 62 }
+	if b == b'/' { return 63 }
+	-1
+}
+
+/// Strictly decodes an unpadded standard Base64 string (rejects `=`, whitespace, non-canonical trailing bits).
+fun Base64NoPadDecode(s: String) -> List[U8] ! Argon2Error {
+	let n = s.Len()
+	let rem = n % 4
+	if rem == 1 { return .Err(.InvalidPhc("phc: invalid base64 length")) }
+	let out: List[U8] = []
+	var i: I64 = 0
+	let fullEnd = n - rem
+	for i < fullEnd {
+		let v0 = Base64StdVal(s.ByteAt(i))
+		let v1 = Base64StdVal(s.ByteAt(i + 1))
+		let v2 = Base64StdVal(s.ByteAt(i + 2))
+		let v3 = Base64StdVal(s.ByteAt(i + 3))
+		if v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0 {
+			return .Err(.InvalidPhc("phc: invalid base64 character"))
+		}
+		let trip = v0 << 18 | v1 << 12 | v2 << 6 | v3
+		out.Push((trip >> 16 & 255) as U8)
+		out.Push((trip >> 8 & 255) as U8)
+		out.Push((trip & 255) as U8)
+		i += 4
+	}
+	if rem == 2 {
+		let v0 = Base64StdVal(s.ByteAt(i))
+		let v1 = Base64StdVal(s.ByteAt(i + 1))
+		if v0 < 0 || v1 < 0 {
+			return .Err(.InvalidPhc("phc: invalid base64 character"))
+		}
+		if v1 & 15 != 0 {
+			return .Err(.InvalidPhc("phc: non-canonical base64 trailing bits"))
+		}
+		let val = v0 << 2 | v1 >> 4
+		out.Push((val & 255) as U8)
+	} else if rem == 3 {
+		let v0 = Base64StdVal(s.ByteAt(i))
+		let v1 = Base64StdVal(s.ByteAt(i + 1))
+		let v2 = Base64StdVal(s.ByteAt(i + 2))
+		if v0 < 0 || v1 < 0 || v2 < 0 {
+			return .Err(.InvalidPhc("phc: invalid base64 character"))
+		}
+		if v2 & 3 != 0 {
+			return .Err(.InvalidPhc("phc: non-canonical base64 trailing bits"))
+		}
+		let val = v0 << 10 | v1 << 4 | v2 >> 2
+		out.Push((val >> 8 & 255) as U8)
+		out.Push((val & 255) as U8)
+	}
+	.Ok(out)
+}
+
+fun ParseStrictU32(s: String) -> U32 ! Argon2Error {
+	let n = s.Len()
+	if n == 0 || n > 10 {
+		return .Err(.InvalidPhc("phc: invalid unsigned integer"))
+	}
+	if n > 1 && s.ByteAt(0) == b'0' {
+		return .Err(.InvalidPhc("phc: leading zero in integer parameter"))
+	}
+	var acc: U64 = 0 as U64
+	var i: I64 = 0
+	for i < n {
+		let b = s.ByteAt(i)
+		if b < b'0' || b > b'9' {
+			return .Err(.InvalidPhc("phc: non-digit in integer parameter"))
+		}
+		acc = acc * 10 as U64 + (b - b'0') as U64
+		if acc > 0xFFFFFFFF as U64 {
+			return .Err(.InvalidPhc("phc: integer parameter overflow"))
+		}
+		i += 1
+	}
+	.Ok(acc as U32)
+}
+
+fun SplitByte(s: String, sep: U8) -> List[String] {
+	let parts: List[String] = []
+	var start: I64 = 0
+	var i: I64 = 0
+	let n = s.Len()
+	for i < n {
+		if s.ByteAt(i) == sep {
+			parts.Push(s.Slice(start, i))
+			start = i + 1
+		}
+		i += 1
+	}
+	parts.Push(s.Slice(start, n))
+	parts
+}
+
+/// Decoded PHC string representation for an Argon2 hash.
+pub struct PhcHash {
+	pub variant: Variant
+	pub version: U32
+	pub memoryKiB: U32
+	pub iterations: U32
+	pub parallelism: U32
+	pub salt: List[U8]
+	pub hash: List[U8]
+}
+
+/// Encodes a `PhcHash` into a standard PHC string:
+/// `$<variant>$v=19$m=<m>,t=<t>,p=<p>$<b64-salt-no-pad>$<b64-hash-no-pad>`
+pub fun EncodePHC(phc: PhcHash) -> String ! Argon2Error {
+	if phc.version != ARGON2_VERSION {
+		return .Err(.InvalidPhc("phc: unsupported argon2 version"))
+	}
+	let params = Params{
+		variant: phc.variant
+		memoryKiB: phc.memoryKiB
+		iterations: phc.iterations
+		parallelism: phc.parallelism
+		tagLen: phc.hash.Len() as U32
+		saltLen: phc.salt.Len() as U32
+	}
+	try params.Validate()
+	if phc.salt.Len() < 8 {
+		return .Err(.InvalidPhc("phc: salt must be at least 8 bytes"))
+	}
+
+	let sb = StringBuilder.New()
+	sb.Append("$")
+	sb.Append(phc.variant.Name())
+	sb.Append("$v=")
+	sb.AppendU64(phc.version as U64)
+	sb.Append("$m=")
+	sb.AppendU64(phc.memoryKiB as U64)
+	sb.Append(",t=")
+	sb.AppendU64(phc.iterations as U64)
+	sb.Append(",p=")
+	sb.AppendU64(phc.parallelism as U64)
+	sb.Append("$")
+	sb.Append(Base64NoPadEncode(phc.salt))
+	sb.Append("$")
+	sb.Append(Base64NoPadEncode(phc.hash))
+	.Ok(sb.Build())
+}
+
+/// Decodes and validates an Argon2 PHC string.
+pub fun DecodePHC(encoded: String) -> PhcHash ! Argon2Error {
+	if !encoded.StartsWith("$") {
+		return .Err(.InvalidPhc("phc: string must start with '$'"))
+	}
+	let parts = SplitByte(encoded, b'$')
+	// Expected: ["", variant, "v=19", "m=...,t=...,p=...", b64salt, b64hash]
+	if parts.Len() != 6 {
+		return .Err(.InvalidPhc("phc: expected 5 '$'-delimited fields"))
+	}
+	if parts[0].Len() != 0 {
+		return .Err(.InvalidPhc("phc: unexpected prefix before '$'"))
+	}
+
+	let variant = try Variant.Parse(parts[1])
+
+	let verField = parts[2]
+	if !verField.StartsWith("v=") {
+		return .Err(.InvalidPhc("phc: missing 'v=' version field"))
+	}
+	let version = try ParseStrictU32(verField.Slice(2, verField.Len()))
+	if version != ARGON2_VERSION {
+		return .Err(.InvalidPhc("phc: unsupported argon2 version (expected 19)"))
+	}
+
+	let paramParts = SplitByte(parts[3], b',')
+	if paramParts.Len() != 3 {
+		return .Err(.InvalidPhc("phc: expected 'm=...,t=...,p=...' parameter field"))
+	}
+	if !paramParts[0].StartsWith("m=") || !paramParts[1].StartsWith("t=") || !paramParts[2].StartsWith("p=") {
+		return .Err(.InvalidPhc("phc: parameters must be in order m,t,p"))
+	}
+	let m = try ParseStrictU32(paramParts[0].Slice(2, paramParts[0].Len()))
+	let t = try ParseStrictU32(paramParts[1].Slice(2, paramParts[1].Len()))
+	let p = try ParseStrictU32(paramParts[2].Slice(2, paramParts[2].Len()))
+
+	let salt = try Base64NoPadDecode(parts[4])
+	let hash = try Base64NoPadDecode(parts[5])
+	if salt.Len() < 8 {
+		return .Err(.InvalidPhc("phc: salt must be at least 8 bytes"))
+	}
+	if hash.Len() < 4 {
+		return .Err(.InvalidPhc("phc: hash must be at least 4 bytes"))
+	}
+
+	let params = Params{
+		variant: variant
+		memoryKiB: m
+		iterations: t
+		parallelism: p
+		tagLen: hash.Len() as U32
+		saltLen: salt.Len() as U32
+	}
+	try params.Validate()
+
+	.Ok(PhcHash{
+		variant: variant
+		version: version
+		memoryKiB: m
+		iterations: t
+		parallelism: p
+		salt: salt
+		hash: hash
+	})
+}
