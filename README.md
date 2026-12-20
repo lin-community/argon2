@@ -24,7 +24,7 @@ Add `argon2` to your `lin.toml`:
 
 ```toml
 [dependencies]
-argon2 = "0.1.0"
+argon2 = "0.1.1"
 ```
 
 ### Usage
@@ -92,7 +92,7 @@ lin test --no-cache -v .
 
 ```toml
 [dependencies]
-argon2 = "0.1.0"
+argon2 = "0.1.1"
 ```
 
 ### 使用示例
