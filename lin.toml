@@ -1,8 +1,8 @@
 [package]
 name = "argon2"
-version = "0.1.0"
+version = "0.1.1"
 entry = "src"
-lin = ">=0.18.0"
+lin = ">=0.19.1"
 description = "Pure-Lin RFC 9106 Argon2id/Argon2i/Argon2d password hashing and PHC string format library."
 description_zh = "纯 Lin 实现的 RFC 9106 Argon2id/Argon2i/Argon2d 密码哈希与 PHC 字符串格式库。"
 license = "Apache-2.0"
