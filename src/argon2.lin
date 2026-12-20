@@ -8,6 +8,15 @@ pub const ARGON2_VERSION: U32 = 0x13 as U32
 const ARGON2_SYNC_POINTS: I64 = 4
 const ARGON2_BLOCK_U64S: I64 = 128
 
+/// Maximum memory cost (`m`, KiB) accepted by `Params.Validate` (1 GiB).
+pub const MAX_MEMORY_KIB: U32 = 1048576 as U32
+/// Maximum iteration count (`t`) accepted by `Params.Validate`.
+pub const MAX_ITERATIONS: U32 = 4096 as U32
+/// Maximum output tag length in bytes accepted by `Params.Validate`.
+pub const MAX_TAG_LEN: U32 = 1024 as U32
+/// Maximum salt length in bytes accepted by `Params.Validate`.
+pub const MAX_SALT_LEN: U32 = 1024 as U32
+
 /// Argon2 algorithm variant defined by RFC 9106.
 pub enum Variant {
 	Argon2d
@@ -106,17 +115,24 @@ def Params {
 		let m = self.memoryKiB as U64
 		let t = self.iterations as U64
 		let tagLen = self.tagLen as U64
+		let saltLen = self.saltLen as U64
 		if p < 1 as U64 || p > 0xFFFFFF as U64 {
 			return .Err(.InvalidParams("argon2: parallelism must be in 1..16777215"))
 		}
-		if t < 1 as U64 {
-			return .Err(.InvalidParams("argon2: iterations must be >= 1"))
+		if t < 1 as U64 || t > MAX_ITERATIONS as U64 {
+			return .Err(.InvalidParams("argon2: iterations must be in 1..4096"))
 		}
-		if tagLen < 4 as U64 {
-			return .Err(.InvalidParams("argon2: tag length must be >= 4"))
+		if tagLen < 4 as U64 || tagLen > MAX_TAG_LEN as U64 {
+			return .Err(.InvalidParams("argon2: tag length must be in 4..1024"))
+		}
+		if saltLen < 8 as U64 || saltLen > MAX_SALT_LEN as U64 {
+			return .Err(.InvalidParams("argon2: salt length must be in 8..1024"))
 		}
 		if m < 8 as U64 * p {
 			return .Err(.InvalidParams("argon2: memoryKiB must be >= 8 * parallelism"))
+		}
+		if m > MAX_MEMORY_KIB as U64 {
+			return .Err(.InvalidParams("argon2: memoryKiB must be <= 1048576"))
 		}
 		.Ok(.())
 	}
@@ -132,6 +148,25 @@ pub fun StringToBytes(s: String) -> List[U8] {
 		i += 1
 	}
 	out
+}
+
+/// Overwrites every byte of `data` with `0` in place (best-effort secret wiping).
+pub fun ZeroizeBytes(data: List[U8]) {
+	var i: I64 = 0
+	let n = data.Len()
+	for i < n {
+		data.Set(i, 0 as U8)
+		i += 1
+	}
+}
+
+fun ZeroizeU64(data: List[U64]) {
+	var i: I64 = 0
+	let n = data.Len()
+	for i < n {
+		data.Set(i, 0 as U64)
+		i += 1
+	}
 }
 
 fun Argon2GB(var a: U64, var b: U64, var c: U64, var d: U64) {
@@ -327,8 +362,8 @@ fun WriteBytesAsBlock(mem: List[U64], blockIdx: I64, raw: List[U8]) {
 /// Computes raw Argon2 output bytes with optional secret key `K` and associated data `X` (RFC 9106).
 pub fun HashRawWithOptions(password: List[U8], salt: List[U8], secret: List[U8], associatedData: List[U8], params: Params) -> List[U8] ! Argon2Error {
 	try params.Validate()
-	if salt.Len() < 8 {
-		return .Err(.InvalidParams("argon2: salt must be at least 8 bytes"))
+	if salt.Len() < 8 || salt.Len() > MAX_SALT_LEN as I64 {
+		return .Err(.InvalidParams("argon2: salt must be in 8..1024 bytes"))
 	}
 
 	let lanes = params.parallelism as I64
@@ -361,6 +396,9 @@ pub fun HashRawWithOptions(password: List[U8], salt: List[U8], secret: List[U8],
 	// Allocate memory matrix: memoryBlocks * 128 U64 words
 	let totalWords = memoryBlocks * ARGON2_BLOCK_U64S
 	let mem: List[U64] = []
+	defer {
+		ZeroizeU64(mem)
+	}
 	var wi: I64 = 0
 	for wi < totalWords {
 		mem.Push(0 as U64)
@@ -513,6 +551,9 @@ pub fun GenerateSalt(len: I64) -> List[U8] ! Argon2Error {
 /// Hashes `password` with a caller-provided `salt` and `params`, returning a PHC string.
 pub fun HashPasswordWithSalt(password: String, salt: List[U8], params: Params) -> String ! Argon2Error {
 	let pwBytes = StringToBytes(password)
+	defer {
+		ZeroizeBytes(pwBytes)
+	}
 	let hash = try HashRaw(pwBytes, salt, params)
 	let phc = PhcHash{
 		variant: params.variant
@@ -550,6 +591,9 @@ pub fun VerifyPassword(password: String, phcString: String) -> Bool ! Argon2Erro
 		saltLen: decoded.salt.Len() as U32
 	}
 	let pwBytes = StringToBytes(password)
+	defer {
+		ZeroizeBytes(pwBytes)
+	}
 	let computed = try HashRaw(pwBytes, decoded.salt, params)
 	.Ok(ConstantTimeEqual(computed, decoded.hash))
 }
