@@ -359,6 +359,35 @@ fun TestParameterUpperBoundsAndZeroization(t: ^testing.Test) {
 		}
 	}
 
+	// Long salts are rejected consistently at generation, PHC encode, and PHC decode.
+	match GenerateSalt(2000) {
+		.Ok(_) => t.Error("expected GenerateSalt upper-bound rejection")
+		.Err(_) => {}
+	}
+	let longSalt = RepeatByte(1 as U8, 2000)
+	let okHash = RepeatByte(2 as U8, 32)
+	match EncodePHC(PhcHash{
+		variant: .Argon2id
+		version: ARGON2_VERSION
+		memoryKiB: 64 as U32
+		iterations: 1 as U32
+		parallelism: 1 as U32
+		salt: longSalt
+		hash: okHash
+	}) {
+		.Ok(_) => t.Error("expected EncodePHC rejection for long salt")
+		.Err(_) => {}
+	}
+	let longSaltPhc = "$argon2id$v=19$m=64,t=1,p=1$" + Base64NoPadEncode(longSalt) + "$" + Base64NoPadEncode(okHash)
+	match DecodePHC(longSaltPhc) {
+		.Ok(_) => t.Error("expected DecodePHC rejection for long salt")
+		.Err(_) => {}
+	}
+	match VerifyPassword("pw", longSaltPhc) {
+		.Ok(_) => t.Error("expected VerifyPassword rejection for long salt")
+		.Err(_) => {}
+	}
+
 	// ZeroizeBytes overwrites in place without changing length.
 	let secret = StringToBytes("super-secret")
 	ZeroizeBytes(secret)

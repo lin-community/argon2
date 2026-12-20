@@ -541,7 +541,9 @@ pub fun DeriveKey(password: List[U8], salt: List[U8], params: Params) -> List[U8
 
 /// Generates `len` cryptographically secure random salt bytes using `std.rand.RandomBytes`.
 pub fun GenerateSalt(len: I64) -> List[U8] ! Argon2Error {
-	if len < 8 { return .Err(.InvalidParams("argon2: salt length must be >= 8")) }
+	if len < 8 || len > MAX_SALT_LEN as I64 {
+		return .Err(.InvalidParams("argon2: salt length must be in 8..1024 bytes"))
+	}
 	match rand.RandomBytes(len) {
 		.Ok(bytes) => .Ok(bytes)
 		.Err(e) => .Err(.RandError(e.ToString()))
