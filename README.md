@@ -16,7 +16,8 @@ Pure-Lin, zero-dependency implementation of [RFC 9106](https://www.rfc-editor.or
 - **RFC 7693 BLAKE2b & `H'`**: variable output length (`1..64` bytes), keyed & unkeyed, incremental `Blake2bHasher`, plus RFC 9106 `Blake2bLong` (`H'`).
 - **PHC String Format**: strict encode & decode (`$argon2id$v=19$m=...,t=...,p=...$<b64-salt-no-pad>$<b64-hash-no-pad>`), rejecting padding, invalid versions, out-of-order parameters, and non-canonical Base64.
 - **Security Defaults**: OS CSPRNG salt generation via `std.rand.RandomBytes`, OWASP-recommended default `Params` (`m=19456` KiB, `t=2`, `p=1`, `tagLen=32`, `saltLen=16`), bounded parameter validation (rejects excessive `m`/`t`/`tagLen`/`saltLen`), best-effort zeroization of internal password/memory buffers, and constant-time digest comparison (`ConstantTimeEqual` / `ConstantTimeEqualSlices`).
-- **Tested with Official Vectors**: verified against all 3 RFC 9106 Section 5 test vectors and RFC 7693 BLAKE2b vectors. Tested on Lin `0.19.1` / `0.20.0-dev`.
+- **Tested with Official Vectors**: verified against all 3 RFC 9106 Section 5 test vectors and RFC 7693 BLAKE2b vectors. Tested on Lin `0.20.0`.
+- **Performance**: allocation-free `@NoGC` Argon2/BLAKE2b kernels, `.rodata` BLAKE2b sigma/Base64 tables, stack-allocated fixed buffers, single-reservation matrix allocation, and zero-copy `Slice[U8]` `H'` input.
 
 ### Installation
 
@@ -72,6 +73,7 @@ fun DeriveExample() -> List[U8] ! argon2.Argon2Error {
 lin fmt --check .
 lin check --deny-warnings .
 lin test --no-cache -v .
+lin bench . --samples 5 --time 200ms
 ```
 
 ---
@@ -84,7 +86,8 @@ lin test --no-cache -v .
 - **RFC 7693 BLAKE2b 与 `H'`**：支持 `1..64` 字节可变输出长度、带密钥与无密钥模式、流式 `Blake2bHasher`，以及 RFC 9106 变长哈希函数 `Blake2bLong`（`H'`）。
 - **PHC 字符串格式**：严格编解码 `$argon2id$v=19$m=...,t=...,p=...$<b64-salt-no-pad>$<b64-hash-no-pad>`，拒绝 `=` 填充、不支持的版本、乱序参数与非规范 Base64。
 - **安全默认项**：使用 `std.rand.RandomBytes` 生成操作系统密码学安全随机盐，内置 OWASP 推荐默认参数（`m=19456` KiB, `t=2`, `p=1`, `tagLen=32`, `saltLen=16`），并提供常量时间比较（`ConstantTimeEqual` / `ConstantTimeEqualSlices`）。
-- **官方向量验证**：全部通过 RFC 9106 第 5 节 3 组官方测试向量与 RFC 7693 BLAKE2b 测试向量，已在 Lin `0.19.1` / `0.20.0-dev` 验证通过。
+- **官方向量验证**：全部通过 RFC 9106 第 5 节 3 组官方测试向量与 RFC 7693 BLAKE2b 测试向量，已在 Lin `0.20.0` 验证通过。
+- **性能优化**：Argon2/BLAKE2b 热内核采用 `@NoGC` 无分配实现，BLAKE2b sigma 与 Base64 查表置于 `.rodata`，定长缓冲栈上分配，内存矩阵单次预留，`H'` 输入走零拷贝 `Slice[U8]`。
 
 ### 安装
 
@@ -113,6 +116,7 @@ fun Example() -> Unit ! argon2.Argon2Error {
 lin fmt --check .
 lin check --deny-warnings .
 lin test --no-cache -v .
+lin bench . --samples 5 --time 200ms
 ```
 
 ## License

@@ -1,6 +1,7 @@
 //! Pure-Lin RFC 9106 Argon2id / Argon2i / Argon2d password hashing and key derivation library.
 
 import std.rand
+import core.mem
 
 /// RFC 9106 Argon2 version number (`0x13` = 19).
 pub const ARGON2_VERSION: U32 = 0x13 as U32
@@ -26,6 +27,7 @@ pub enum Variant {
 
 def Variant {
 	/// Returns the RFC 9106 numeric type code (`0` = d, `1` = i, `2` = id).
+	@NoGC
 	pub fun TypeCode(self) -> U32 {
 		match self {
 			.Argon2d => 0 as U32
@@ -140,9 +142,9 @@ def Params {
 
 /// Converts a UTF-8 `String` into a `List[U8]` of its raw bytes.
 pub fun StringToBytes(s: String) -> List[U8] {
-	let out: List[U8] = []
-	var i: I64 = 0
 	let n = s.Len()
+	let out = List[U8].WithCapacity(n)
+	var i: I64 = 0
 	for i < n {
 		out.Push(s.ByteAt(i))
 		i += 1
@@ -151,38 +153,45 @@ pub fun StringToBytes(s: String) -> List[U8] {
 }
 
 /// Overwrites every byte of `data` with `0` in place (best-effort secret wiping).
+@NoGC
 pub fun ZeroizeBytes(data: List[U8]) {
-	var i: I64 = 0
 	let n = data.Len()
-	for i < n {
-		data.Set(i, 0 as U8)
-		i += 1
+	if n <= 0 { return }
+	fixed (data) {
+		let p64 = unsafe data.AsPtr()
+		let p = p64 as *U8
+		unsafe mem.Zero(p, n)
 	}
 }
 
+@NoGC
 fun ZeroizeU64(data: List[U64]) {
-	var i: I64 = 0
 	let n = data.Len()
-	for i < n {
-		data.Set(i, 0 as U64)
-		i += 1
+	if n <= 0 { return }
+	fixed (data) {
+		let p64 = unsafe data.AsPtr()
+		let p = p64 as *U8
+		unsafe mem.Zero(p, n * 8)
 	}
 }
 
+@NoGC
+@Inline
 fun Argon2GB(var a: U64, var b: U64, var c: U64, var d: U64) {
 	let mask32 = 0xFFFFFFFF as U64
-	let two = 2 as U64
-	a = a + b + two * (a & mask32) * (b & mask32)
+	a = a + b + ((a & mask32) * (b & mask32) << 1 as U64)
 	d = Rotr64(d ^ a, 32 as U64)
-	c = c + d + two * (c & mask32) * (d & mask32)
+	c = c + d + ((c & mask32) * (d & mask32) << 1 as U64)
 	b = Rotr64(b ^ c, 24 as U64)
-	a = a + b + two * (a & mask32) * (b & mask32)
+	a = a + b + ((a & mask32) * (b & mask32) << 1 as U64)
 	d = Rotr64(d ^ a, 16 as U64)
-	c = c + d + two * (c & mask32) * (d & mask32)
+	c = c + d + ((c & mask32) * (d & mask32) << 1 as U64)
 	b = Rotr64(b ^ c, 63 as U64)
 }
 
-fun Blake2bRoundBlock(var v: Array[U64, 128], i0: I64, i1: I64, i2: I64, i3: I64, i4: I64, i5: I64, i6: I64, i7: I64, i8: I64, i9: I64, i10: I64, i11: I64, i12: I64, i13: I64, i14: I64, i15: I64) {
+@NoGC
+@Unsafe
+fun Blake2bRoundBlock(v: *U64, i0: I64, i1: I64, i2: I64, i3: I64, i4: I64, i5: I64, i6: I64, i7: I64, i8: I64, i9: I64, i10: I64, i11: I64, i12: I64, i13: I64, i14: I64, i15: I64) {
 	var v0 = v[i0]
 	var v1 = v[i1]
 	var v2 = v[i2]
@@ -209,41 +218,32 @@ fun Blake2bRoundBlock(var v: Array[U64, 128], i0: I64, i1: I64, i2: I64, i3: I64
 	Argon2GB(var v2, var v7, var v8, var v13)
 	Argon2GB(var v3, var v4, var v9, var v14)
 
-	v.Set(i0, v0)
-	v.Set(i1, v1)
-	v.Set(i2, v2)
-	v.Set(i3, v3)
-	v.Set(i4, v4)
-	v.Set(i5, v5)
-	v.Set(i6, v6)
-	v.Set(i7, v7)
-	v.Set(i8, v8)
-	v.Set(i9, v9)
-	v.Set(i10, v10)
-	v.Set(i11, v11)
-	v.Set(i12, v12)
-	v.Set(i13, v13)
-	v.Set(i14, v14)
-	v.Set(i15, v15)
+	v[i0] = v0
+	v[i1] = v1
+	v[i2] = v2
+	v[i3] = v3
+	v[i4] = v4
+	v[i5] = v5
+	v[i6] = v6
+	v[i7] = v7
+	v[i8] = v8
+	v[i9] = v9
+	v[i10] = v10
+	v[i11] = v11
+	v[i12] = v12
+	v[i13] = v13
+	v[i14] = v14
+	v[i15] = v15
 }
 
-/// Applies the RFC 9106 compression function `G(x, y)` into `out`.
-fun CompressBlock(x: Array[U64, 128], y: Array[U64, 128]) -> Array[U64, 128] {
-	var r: Array[U64, 128] = Array.Zero()
-	var z: Array[U64, 128] = Array.Zero()
-	var i: I64 = 0
-	for i < 128 {
-		let v = x[i] ^ y[i]
-		r.Set(i, v)
-		z.Set(i, v)
-		i += 1
-	}
-
+@NoGC
+@Unsafe
+fun ApplyPermutation(z: *U64) {
 	// Row-wise permutation P on 8 rows of 16 U64 words
 	var row: I64 = 0
 	for row < 8 {
 		let b = row * 16
-		Blake2bRoundBlock(var z, b, b + 1, b + 2, b + 3, b + 4, b + 5, b + 6, b + 7, b + 8, b + 9, b + 10, b + 11, b + 12, b + 13, b + 14, b + 15)
+		Blake2bRoundBlock(z, b, b + 1, b + 2, b + 3, b + 4, b + 5, b + 6, b + 7, b + 8, b + 9, b + 10, b + 11, b + 12, b + 13, b + 14, b + 15)
 		row += 1
 	}
 
@@ -251,70 +251,71 @@ fun CompressBlock(x: Array[U64, 128], y: Array[U64, 128]) -> Array[U64, 128] {
 	var col: I64 = 0
 	for col < 8 {
 		let c = col * 2
-		Blake2bRoundBlock(var z, c, c + 1, c + 16, c + 17, c + 32, c + 33, c + 48, c + 49, c + 64, c + 65, c + 80, c + 81, c + 96, c + 97, c + 112, c + 113)
+		Blake2bRoundBlock(z, c, c + 1, c + 16, c + 17, c + 32, c + 33, c + 48, c + 49, c + 64, c + 65, c + 80, c + 81, c + 96, c + 97, c + 112, c + 113)
 		col += 1
 	}
-
-	var out: Array[U64, 128] = Array.Zero()
-	i = 0
-	for i < 128 {
-		out.Set(i, z[i] ^ r[i])
-		i += 1
-	}
-	out
 }
 
-/// Applies `G(mem[prevBlock], mem[refBlock])` and writes (or XORs if `xorDst`) into `mem[dstBlock]`.
-fun FillBlock(mem: List[U64], prevBlock: I64, refBlock: I64, dstBlock: I64, xorDst: Bool) {
-	let prevOff = prevBlock * ARGON2_BLOCK_U64S
-	let refOff = refBlock * ARGON2_BLOCK_U64S
-	let dstOff = dstBlock * ARGON2_BLOCK_U64S
-
-	var r: Array[U64, 128] = Array.Zero()
-	var z: Array[U64, 128] = Array.Zero()
+/// Applies the RFC 9106 compression function `G(x, y)` into a raw block pointer.
+///
+/// `mem` points at the 64-bit-word Argon2 memory matrix; `prevOff`, `refOff`, and
+/// `dstOff` are word offsets of the previous, reference, and destination blocks.
+@NoGC
+@Unsafe
+fun FillBlock(mem: *U64, prevOff: I64, refOff: I64, dstOff: I64, xorDst: Bool, rScratch: *U64, zScratch: *U64) {
 	var i: I64 = 0
 	for i < 128 {
 		let v = mem[prevOff + i] ^ mem[refOff + i]
-		r.Set(i, v)
-		z.Set(i, v)
+		rScratch[i] = v
+		zScratch[i] = v
 		i += 1
 	}
 
-	var row: I64 = 0
-	for row < 8 {
-		let b = row * 16
-		Blake2bRoundBlock(var z, b, b + 1, b + 2, b + 3, b + 4, b + 5, b + 6, b + 7, b + 8, b + 9, b + 10, b + 11, b + 12, b + 13, b + 14, b + 15)
-		row += 1
-	}
-
-	var col: I64 = 0
-	for col < 8 {
-		let c = col * 2
-		Blake2bRoundBlock(var z, c, c + 1, c + 16, c + 17, c + 32, c + 33, c + 48, c + 49, c + 64, c + 65, c + 80, c + 81, c + 96, c + 97, c + 112, c + 113)
-		col += 1
-	}
+	ApplyPermutation(zScratch)
 
 	if xorDst {
 		i = 0
 		for i < 128 {
-			mem.Set(dstOff + i, mem[dstOff + i] ^ z[i] ^ r[i])
+			mem[dstOff + i] = mem[dstOff + i] ^ zScratch[i] ^ rScratch[i]
 			i += 1
 		}
 	} else {
 		i = 0
 		for i < 128 {
-			mem.Set(dstOff + i, z[i] ^ r[i])
+			mem[dstOff + i] = zScratch[i] ^ rScratch[i]
 			i += 1
 		}
 	}
 }
 
-fun NextAddresses(var addrBlock: Array[U64, 128], var inputBlock: Array[U64, 128], zeroBlock: Array[U64, 128]) {
-	inputBlock.Set(6, inputBlock[6] + 1 as U64)
-	let tmp = CompressBlock(zeroBlock, inputBlock)
-	addrBlock = CompressBlock(zeroBlock, tmp)
+/// Compresses `x` and `y` into `out` using the Argon2 block permutation (no scratch arrays).
+@NoGC
+@Unsafe
+fun CompressInto(var x: Array[U64, 128], var y: Array[U64, 128], var out: Array[U64, 128]) {
+	var i: I64 = 0
+	for i < 128 {
+		out[i] = x[i] ^ y[i]
+		i += 1
+	}
+
+	ApplyPermutation(out.AsPtr())
+
+	i = 0
+	for i < 128 {
+		out[i] = out[i] ^ x[i] ^ y[i]
+		i += 1
+	}
 }
 
+@NoGC
+fun NextAddresses(var addrBlock: Array[U64, 128], var inputBlock: Array[U64, 128], var zeroBlock: Array[U64, 128]) {
+	inputBlock[6] = inputBlock[6] + 1 as U64
+	var tmp: Array[U64, 128] = unsafe mem.Uninit[Array[U64, 128]]()
+	CompressInto(var zeroBlock, var inputBlock, var tmp)
+	CompressInto(var zeroBlock, var tmp, var addrBlock)
+}
+
+@NoGC
 fun ComputeRefIndex(pass: I64, slice: I64, index: I64, sameLane: Bool, laneLength: I64, segmentLength: I64, j1: U64) -> I64 {
 	var refAreaSize: U64 = 0 as U64
 	if pass == 0 {
@@ -348,14 +349,131 @@ fun ComputeRefIndex(pass: I64, slice: I64, index: I64, sameLane: Bool, laneLengt
 	((startPos + relPos) % laneLength as U64) as I64
 }
 
-fun WriteBytesAsBlock(mem: List[U64], blockIdx: I64, raw: List[U8]) {
+@NoGC
+@Unsafe
+fun WriteBytesAsBlock(mem: *U64, blockIdx: I64, raw: Slice[U8]) {
 	let off = blockIdx * ARGON2_BLOCK_U64S
 	var i: I64 = 0
 	for i < 128 {
 		let b = i * 8
 		let word = raw[b] as U64 | raw[b + 1] as U64 << 8 as U64 | raw[b + 2] as U64 << 16 as U64 | raw[b + 3] as U64 << 24 as U64 | raw[b + 4] as U64 << 32 as U64 | raw[b + 5] as U64 << 40 as U64 | raw[b + 6] as U64 << 48 as U64 | raw[b + 7] as U64 << 56 as U64
-		mem.Set(off + i, word)
+		mem[off + i] = word
 		i += 1
+	}
+}
+
+/// Initializes the first two blocks of every lane from `H_0` using RFC 9106 `H'`.
+@Unsafe
+fun InitLanes(memPtr: *U64, h0: Array[U8, 64], lanes: I64, laneLength: I64) -> Unit ! Argon2Error {
+	var lane: I64 = 0
+	for lane < lanes {
+		var seed0: Array[U8, 72] = mem.Uninit[Array[U8, 72]]()
+		var k: I64 = 0
+		for k < 64 {
+			seed0[k] = h0[k]
+			k += 1
+		}
+		// LE32(0) || LE32(lane)
+		seed0[64] = 0 as U8
+		seed0[65] = 0 as U8
+		seed0[66] = 0 as U8
+		seed0[67] = 0 as U8
+		let l32 = lane as U32
+		seed0[68] = (l32 & 0xFF as U32) as U8
+		seed0[69] = (l32 >> 8 as U32 & 0xFF as U32) as U8
+		seed0[70] = (l32 >> 16 as U32 & 0xFF as U32) as U8
+		seed0[71] = (l32 >> 24 as U32 & 0xFF as U32) as U8
+
+		let b0 = try Blake2bLongSlice(seed0.AsSlice(), 1024)
+		WriteBytesAsBlock(memPtr, lane * laneLength, b0.AsSlice())
+
+		// LE32(1) || LE32(lane)
+		seed0[64] = 1 as U8
+		let b1 = try Blake2bLongSlice(seed0.AsSlice(), 1024)
+		WriteBytesAsBlock(memPtr, lane * laneLength + 1, b1.AsSlice())
+
+		lane += 1
+	}
+	.Ok(.())
+}
+
+/// Fills the entire Argon2 memory matrix with the RFC 9106 Argon2d/i/id indexing rules.
+@NoGC
+@Unsafe
+fun FillMatrix(memPtr: *U64, params: Params, lanes: I64, passes: I64, memoryBlocks: I64, laneLength: I64, segmentLength: I64, rScratch: *U64, zScratch: *U64, var zeroBlock: Array[U64, 128]) {
+	var pass: I64 = 0
+	for pass < passes {
+		var slice: I64 = 0
+		for slice < ARGON2_SYNC_POINTS {
+			var lane: I64 = 0
+			for lane < lanes {
+				let dataIndependent = match params.variant {
+					.Argon2i => true
+					.Argon2id => pass == 0 && slice < 2
+					.Argon2d => false
+				}
+
+				var inputBlock: Array[U64, 128] = Array.Zero()
+				var addrBlock: Array[U64, 128] = Array.Zero()
+				if dataIndependent {
+					inputBlock[0] = pass as U64
+					inputBlock[1] = lane as U64
+					inputBlock[2] = slice as U64
+					inputBlock[3] = memoryBlocks as U64
+					inputBlock[4] = passes as U64
+					inputBlock[5] = params.variant.TypeCode() as U64
+					if pass == 0 && slice == 0 {
+						NextAddresses(var addrBlock, var inputBlock, var zeroBlock)
+					}
+				}
+
+				let startIdx = if pass == 0 && slice == 0 { 2 } else { 0 }
+				var idx = startIdx
+				for idx < segmentLength {
+					let currOffset = lane * laneLength + slice * segmentLength + idx
+					let prevOffset = if slice == 0 && idx == 0 { lane * laneLength + laneLength - 1 } else { currOffset - 1 }
+
+					var pseudoRand: U64 = 0 as U64
+					if dataIndependent {
+						if idx % ARGON2_BLOCK_U64S == 0 {
+							NextAddresses(var addrBlock, var inputBlock, var zeroBlock)
+						}
+						pseudoRand = addrBlock[idx % ARGON2_BLOCK_U64S]
+					} else {
+						pseudoRand = memPtr[prevOffset * ARGON2_BLOCK_U64S]
+					}
+
+					let j1 = pseudoRand & 0xFFFFFFFF as U64
+					let j2 = pseudoRand >> 32 as U64 & 0xFFFFFFFF as U64
+					let refLane = if pass == 0 && slice == 0 { lane } else { (j2 % lanes as U64) as I64 }
+
+					let refIdx = ComputeRefIndex(pass, slice, idx, refLane == lane, laneLength, segmentLength, j1)
+					let refOffset = refLane * laneLength + refIdx
+					FillBlock(memPtr, prevOffset * ARGON2_BLOCK_U64S, refOffset * ARGON2_BLOCK_U64S, currOffset * ARGON2_BLOCK_U64S, pass > 0, rScratch, zScratch)
+
+					idx += 1
+				}
+				lane += 1
+			}
+			slice += 1
+		}
+		pass += 1
+	}
+}
+
+/// XORs the last block of every lane into `finalBlock`.
+@NoGC
+@Unsafe
+fun FinalizeLanes(memPtr: *U64, lanes: I64, laneLength: I64, var finalBlock: Array[U64, 128]) {
+	var lane: I64 = 0
+	for lane < lanes {
+		let lastOff = (lane * laneLength + laneLength - 1) * ARGON2_BLOCK_U64S
+		var i: I64 = 0
+		for i < 128 {
+			finalBlock[i] = finalBlock[i] ^ memPtr[lastOff + i]
+			i += 1
+		}
+		lane += 1
 	}
 }
 
@@ -375,8 +493,8 @@ pub fun HashRawWithOptions(password: List[U8], salt: List[U8], secret: List[U8],
 	let laneLength = memoryBlocks / lanes
 	let segmentLength = laneLength / ARGON2_SYNC_POINTS
 
-	// Step 1: Compute H_0 (64 bytes)
-	var h0Hasher = try Blake2bHasher.New(64)
+	// Step 1: Compute H_0 (64 bytes) into a stack array.
+	var h0Hasher = NewKeyedUnchecked(b"", 64)
 	h0Hasher.UpdateU32LE(params.parallelism)
 	h0Hasher.UpdateU32LE(params.tagLen)
 	h0Hasher.UpdateU32LE(params.memoryKiB)
@@ -391,141 +509,49 @@ pub fun HashRawWithOptions(password: List[U8], salt: List[U8], secret: List[U8],
 	h0Hasher.Update(secret)
 	h0Hasher.UpdateU32LE(associatedData.Len() as U32)
 	h0Hasher.Update(associatedData)
-	let h0 = h0Hasher.Finalize()
+	var h0: Array[U8, 64] = unsafe mem.Uninit[Array[U8, 64]]()
+	h0Hasher.FinalizeInto(var h0)
 
-	// Allocate memory matrix: memoryBlocks * 128 U64 words
+	// Allocate memory matrix: memoryBlocks * 128 U64 words (single reservation, no growth copies)
 	let totalWords = memoryBlocks * ARGON2_BLOCK_U64S
-	let mem: List[U64] = []
+	var matrix = List[U64].WithCapacity(totalWords)
+	unsafe {
+		matrix.SetLen(totalWords)
+	}
 	defer {
-		ZeroizeU64(mem)
-	}
-	var wi: I64 = 0
-	for wi < totalWords {
-		mem.Push(0 as U64)
-		wi += 1
+		ZeroizeU64(matrix)
 	}
 
-	// Step 2: Initialize first two blocks of each lane
-	var lane: I64 = 0
-	for lane < lanes {
-		let seed0: List[U8] = []
-		var k: I64 = 0
-		for k < 64 {
-			seed0.Push(h0[k])
-			k += 1
-		}
-		// LE32(0) || LE32(lane)
-		seed0.Push(0 as U8)
-		seed0.Push(0 as U8)
-		seed0.Push(0 as U8)
-		seed0.Push(0 as U8)
-		let l32 = lane as U32
-		seed0.Push((l32 & 0xFF as U32) as U8)
-		seed0.Push((l32 >> 8 as U32 & 0xFF as U32) as U8)
-		seed0.Push((l32 >> 16 as U32 & 0xFF as U32) as U8)
-		seed0.Push((l32 >> 24 as U32 & 0xFF as U32) as U8)
-
-		let b0 = try Blake2bLong(seed0, 1024)
-		WriteBytesAsBlock(mem, lane * laneLength, b0)
-
-		// LE32(1) || LE32(lane)
-		seed0.Set(64, 1 as U8)
-		let b1 = try Blake2bLong(seed0, 1024)
-		WriteBytesAsBlock(mem, lane * laneLength + 1, b1)
-
-		lane += 1
-	}
-
-	// Step 3: Fill memory blocks
-	let zeroBlock: Array[U64, 128] = Array.Zero()
-	var pass: I64 = 0
-	for pass < passes {
-		var slice: I64 = 0
-		for slice < ARGON2_SYNC_POINTS {
-			lane = 0
-			for lane < lanes {
-				let dataIndependent = match params.variant {
-					.Argon2i => true
-					.Argon2id => pass == 0 && slice < 2
-					.Argon2d => false
-				}
-
-				var inputBlock: Array[U64, 128] = Array.Zero()
-				var addrBlock: Array[U64, 128] = Array.Zero()
-				if dataIndependent {
-					inputBlock.Set(0, pass as U64)
-					inputBlock.Set(1, lane as U64)
-					inputBlock.Set(2, slice as U64)
-					inputBlock.Set(3, memoryBlocks as U64)
-					inputBlock.Set(4, passes as U64)
-					inputBlock.Set(5, params.variant.TypeCode() as U64)
-					if pass == 0 && slice == 0 {
-						NextAddresses(var addrBlock, var inputBlock, zeroBlock)
-					}
-				}
-
-				let startIdx = if pass == 0 && slice == 0 { 2 } else { 0 }
-				var idx = startIdx
-				for idx < segmentLength {
-					let currOffset = lane * laneLength + slice * segmentLength + idx
-					let prevOffset = if slice == 0 && idx == 0 { lane * laneLength + laneLength - 1 } else { currOffset - 1 }
-
-					var pseudoRand: U64 = 0 as U64
-					if dataIndependent {
-						if idx % ARGON2_BLOCK_U64S == 0 {
-							NextAddresses(var addrBlock, var inputBlock, zeroBlock)
-						}
-						pseudoRand = addrBlock[idx % ARGON2_BLOCK_U64S]
-					} else {
-						pseudoRand = mem[prevOffset * ARGON2_BLOCK_U64S]
-					}
-
-					let j1 = pseudoRand & 0xFFFFFFFF as U64
-					let j2 = pseudoRand >> 32 as U64 & 0xFFFFFFFF as U64
-					let refLane = if pass == 0 && slice == 0 { lane } else { (j2 % lanes as U64) as I64 }
-
-					let refIdx = ComputeRefIndex(pass, slice, idx, refLane == lane, laneLength, segmentLength, j1)
-					let refOffset = refLane * laneLength + refIdx
-					FillBlock(mem, prevOffset, refOffset, currOffset, pass > 0)
-
-					idx += 1
-				}
-				lane += 1
-			}
-			slice += 1
-		}
-		pass += 1
-	}
-
-	// Step 4: Finalization — XOR last block of every lane
+	var rScratch: Array[U64, 128] = unsafe mem.Uninit[Array[U64, 128]]()
+	var zScratch: Array[U64, 128] = unsafe mem.Uninit[Array[U64, 128]]()
+	let rScratchPtr = unsafe rScratch.AsPtr()
+	let zScratchPtr = unsafe zScratch.AsPtr()
 	var finalBlock: Array[U64, 128] = Array.Zero()
-	lane = 0
-	for lane < lanes {
-		let lastOff = (lane * laneLength + laneLength - 1) * ARGON2_BLOCK_U64S
-		var i: I64 = 0
-		for i < 128 {
-			finalBlock.Set(i, finalBlock[i] ^ mem[lastOff + i])
-			i += 1
-		}
-		lane += 1
-	}
+	var finalBytes: Array[U8, 1024] = unsafe mem.Uninit[Array[U8, 1024]]()
+	var zeroBlock: Array[U64, 128] = Array.Zero()
 
-	let finalBytes: List[U8] = []
+	fixed (matrix) {
+		let memPtr = unsafe matrix.AsPtr()
+		try InitLanes(memPtr, h0, lanes, laneLength)
+		FillMatrix(memPtr, params, lanes, passes, memoryBlocks, laneLength, segmentLength, rScratchPtr, zScratchPtr, var zeroBlock)
+		FinalizeLanes(memPtr, lanes, laneLength, var finalBlock)
+	}
 	var fi: I64 = 0
 	for fi < 128 {
 		let word = finalBlock[fi]
-		finalBytes.Push((word & 0xFF as U64) as U8)
-		finalBytes.Push((word >> 8 as U64 & 0xFF as U64) as U8)
-		finalBytes.Push((word >> 16 as U64 & 0xFF as U64) as U8)
-		finalBytes.Push((word >> 24 as U64 & 0xFF as U64) as U8)
-		finalBytes.Push((word >> 32 as U64 & 0xFF as U64) as U8)
-		finalBytes.Push((word >> 40 as U64 & 0xFF as U64) as U8)
-		finalBytes.Push((word >> 48 as U64 & 0xFF as U64) as U8)
-		finalBytes.Push((word >> 56 as U64 & 0xFF as U64) as U8)
+		let base = fi * 8
+		finalBytes[base] = (word & 0xFF as U64) as U8
+		finalBytes[base + 1] = (word >> 8 as U64 & 0xFF as U64) as U8
+		finalBytes[base + 2] = (word >> 16 as U64 & 0xFF as U64) as U8
+		finalBytes[base + 3] = (word >> 24 as U64 & 0xFF as U64) as U8
+		finalBytes[base + 4] = (word >> 32 as U64 & 0xFF as U64) as U8
+		finalBytes[base + 5] = (word >> 40 as U64 & 0xFF as U64) as U8
+		finalBytes[base + 6] = (word >> 48 as U64 & 0xFF as U64) as U8
+		finalBytes[base + 7] = (word >> 56 as U64 & 0xFF as U64) as U8
 		fi += 1
 	}
 
-	Blake2bLong(finalBytes, tagLen)
+	Blake2bLongSlice(finalBytes.AsSlice(), tagLen)
 }
 
 /// Computes raw Argon2 hash bytes for `password` and `salt` using `params`.

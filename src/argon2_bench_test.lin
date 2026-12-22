@@ -1,0 +1,97 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun BenchMustBytes(res: List[U8] ! Argon2Error) -> List[U8] {
+	match res {
+		.Ok(v) => v
+		.Err(_) => []
+	}
+}
+
+fun BenchPatternBytes(n: I64) -> List[U8] {
+	let out = List[U8].WithCapacity(n)
+	var i: I64 = 0
+	for i < n {
+		out.Push((i * 31 + 7 & 0xFF) as U8)
+		i += 1
+	}
+	out
+}
+
+@Bench
+fun BenchBlake2b1KB(b: ^testing.Bench) {
+	let data = BenchPatternBytes(1024)
+	b.SetBytes(1024)
+	b.Iter(() => {
+		let out = BenchMustBytes(Blake2b(data, 32))
+		b.Keep(out)
+	})
+}
+
+@Bench
+fun BenchBlake2bHasher1KB(b: ^testing.Bench) {
+	let data = BenchPatternBytes(1024)
+	let chunk = data[0..64]
+	b.SetBytes(1024)
+	b.Iter(() => {
+		var h = match Blake2bHasher.New(32) {
+			.Ok(v) => v
+			.Err(_) => {
+				b.Keep(0)
+				return
+			}
+		}
+		var off: I64 = 0
+		for off < 1024 {
+			h.UpdateSlice(chunk)
+			off += 64
+		}
+		b.Keep(h.Finalize())
+	})
+}
+
+@Bench
+fun BenchBlake2bLong1024(b: ^testing.Bench) {
+	let data = BenchPatternBytes(72)
+	b.Iter(() => {
+		let out = BenchMustBytes(Blake2bLong(data, 1024))
+		b.Keep(out)
+	})
+}
+
+@Bench
+fun BenchArgon2id1024(b: ^testing.Bench) {
+	let pw = StringToBytes("benchmark-password")
+	let salt = StringToBytes("0123456789abcdef")
+	let params = Params.New(.Argon2id, 1024 as U32, 1 as U32, 1 as U32, 32 as U32)
+	b.SetBytes(1024 * 1024)
+	b.Iter(() => {
+		let out = BenchMustBytes(HashRaw(pw, salt, params))
+		b.Keep(out)
+	})
+}
+
+@Bench
+fun BenchArgon2i1024(b: ^testing.Bench) {
+	let pw = StringToBytes("benchmark-password")
+	let salt = StringToBytes("0123456789abcdef")
+	let params = Params.New(.Argon2i, 1024 as U32, 1 as U32, 1 as U32, 32 as U32)
+	b.SetBytes(1024 * 1024)
+	b.Iter(() => {
+		let out = BenchMustBytes(HashRaw(pw, salt, params))
+		b.Keep(out)
+	})
+}
+
+@Bench
+fun BenchArgon2idMultiLane(b: ^testing.Bench) {
+	let pw = StringToBytes("benchmark-password")
+	let salt = StringToBytes("0123456789abcdef")
+	let params = Params.New(.Argon2id, 1024 as U32, 1 as U32, 2 as U32, 32 as U32)
+	b.SetBytes(1024 * 1024)
+	b.Iter(() => {
+		let out = BenchMustBytes(HashRaw(pw, salt, params))
+		b.Keep(out)
+	})
+}

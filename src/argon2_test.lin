@@ -405,3 +405,73 @@ fun TestParameterUpperBoundsAndZeroization(t: ^testing.Test) {
 		.Err(e) => t.Error(e.ToString())
 	}
 }
+
+@Test
+fun TestAdversarialEmptyBoundsAndStrictPHCWhitespace(t: ^testing.Test) {
+	// Empty / zero-byte boundaries for BLAKE2b incremental APIs and H'.
+	let empty: List[U8] = []
+	let emptySlice = b""
+	match Blake2bHasher.New(32) {
+		.Ok(h0) => {
+			var h = h0
+			h.Update(empty)
+			h.UpdateSlice(emptySlice)
+			h.UpdateU32LE(0 as U32)
+			let viaStream = h.Finalize()
+			t.Equal(viaStream.Len(), 32)
+		}
+		.Err(e) => t.Error(e.ToString())
+	}
+	t.Equal(MustBytes(t, Blake2bLong(empty, 32)).Len(), 32)
+	t.Equal(MustBytes(t, Blake2bLong(empty, 1024)).Len(), 1024)
+	t.Assert(ConstantTimeEqualSlices(b"", b""))
+
+	// Empty salt and zero-length salt generation are rejected before allocation.
+	match HashRaw(StringToBytes("pw"), empty, Params.New(.Argon2id, 64 as U32, 1 as U32, 1 as U32, 32 as U32)) {
+		.Ok(_) => t.Error("expected error for empty salt")
+		.Err(_) => {}
+	}
+	match GenerateSalt(0) {
+		.Ok(_) => t.Error("expected GenerateSalt(0) rejection")
+		.Err(_) => {}
+	}
+
+	// Exact upper-bound parameters validate without running hash; one-past-limit rejects.
+	t.Assert(Params{
+		variant: .Argon2id
+		memoryKiB: MAX_MEMORY_KIB
+		iterations: MAX_ITERATIONS
+		parallelism: 1 as U32
+		tagLen: MAX_TAG_LEN
+		saltLen: MAX_SALT_LEN
+	}.Validate() == .Ok(.()))
+	let overM = Params.New(.Argon2id, MAX_MEMORY_KIB + 1 as U32, 1 as U32, 1 as U32, 32 as U32)
+	match overM.Validate() {
+		.Ok(_) => t.Error("expected m > MAX_MEMORY_KIB rejection")
+		.Err(_) => {}
+	}
+	let overT = Params.New(.Argon2id, 64 as U32, MAX_ITERATIONS + 1 as U32, 1 as U32, 32 as U32)
+	match overT.Validate() {
+		.Ok(_) => t.Error("expected t > MAX_ITERATIONS rejection")
+		.Err(_) => {}
+	}
+	let overTag = Params.New(.Argon2id, 64 as U32, 1 as U32, 1 as U32, MAX_TAG_LEN + 1 as U32)
+	match overTag.Validate() {
+		.Ok(_) => t.Error("expected tagLen > MAX_TAG_LEN rejection")
+		.Err(_) => {}
+	}
+
+	// Decision 7A: PHC numeric fields must never be trimmed; whitespace/plus signs reject.
+	let base = "$argon2id$v=19$m=64,t=1,p=1$c29tZXNhbHQ$YWJjZGVm"
+	match DecodePHC(base) {
+		.Ok(_) => {}
+		.Err(e) => t.Error(e.ToString())
+	}
+	let whitespacePhcs: List[String] = ["$argon2id$v=19$m= 64,t=1,p=1$c29tZXNhbHQ$YWJjZGVm", "$argon2id$v=19$m=64 ,t=1,p=1$c29tZXNhbHQ$YWJjZGVm", "$argon2id$v= 19$m=64,t=1,p=1$c29tZXNhbHQ$YWJjZGVm", "$argon2id$v=19$m=64,t=1,p= 1$c29tZXNhbHQ$YWJjZGVm", "$argon2id$v=19$m=+64,t=1,p=1$c29tZXNhbHQ$YWJjZGVm", " $argon2id$v=19$m=64,t=1,p=1$c29tZXNhbHQ$YWJjZGVm", "$argon2id$v=19$m=64,t=1,p=1$c29tZXNhbHQ$YWJjZGVm "]
+	for bad in whitespacePhcs {
+		match DecodePHC(bad) {
+			.Ok(_) => t.Error("expected strict PHC rejection for: ${bad}")
+			.Err(_) => {}
+		}
+	}
+}
