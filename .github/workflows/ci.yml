@@ -43,6 +43,9 @@ jobs:
       - name: Verify Lin version
         run: lin --version
 
+      - name: Fetch dependencies
+        run: lin fetch .
+
       - name: Pure-Lin boundary check
         shell: bash
         run: |

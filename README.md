@@ -25,7 +25,7 @@ Add `argon2` to your `lin.toml`:
 
 ```toml
 [dependencies]
-argon2 = "0.1.1"
+argon2 = "0.1.2"
 ```
 
 ### Usage
@@ -95,7 +95,7 @@ lin bench . --samples 5 --time 200ms
 
 ```toml
 [dependencies]
-argon2 = "0.1.1"
+argon2 = "0.1.2"
 ```
 
 ### 使用示例

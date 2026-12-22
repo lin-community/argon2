@@ -1,6 +1,6 @@
 [package]
 name = "argon2"
-version = "0.1.1"
+version = "0.1.2"
 lin = ">=0.20.0"
 entry = "src"
 description = "Pure-Lin RFC 9106 Argon2id/Argon2i/Argon2d password hashing and PHC string format library."
