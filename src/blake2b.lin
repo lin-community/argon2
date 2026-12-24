@@ -1,5 +1,6 @@
 //! Pure-Lin RFC 7693 BLAKE2b (1..64 byte output, keyed & unkeyed) and RFC 9106 H' variable-length hash.
 
+import core.bits
 import core.mem
 
 const BLAKE2B_IV0: U64 = 0x6a09e667f3bcc908 as U64
@@ -18,7 +19,7 @@ const BLAKE2B_SIGMA: Slice[I64] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
 @NoGC
 @Inline
 fun Rotr64(x: U64, n: U64) -> U64 {
-	x >> n | x << 64 as U64 - n
+	bits.RotateRight64(x, n as I64)
 }
 
 @NoGC
