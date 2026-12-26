@@ -314,3 +314,164 @@ fun TestInvalidParamsAndPhcErrors(t: ^testing.Test) {
 		}
 	}
 }
+
+@Test
+fun TestParameterUpperBoundsAndZeroization(t: ^testing.Test) {
+	// Excessive memory/iterations/tag/salt must be rejected before allocation.
+	let hugeM = Params.New(.Argon2id, 4294967295 as U32, 1 as U32, 1 as U32, 32 as U32)
+	match hugeM.Validate() {
+		.Ok(_) => t.Error("expected m upper-bound rejection")
+		.Err(e) => t.Assert(e.ToString().Contains("memoryKiB"))
+	}
+	let hugeT = Params.New(.Argon2id, 64 as U32, 4294967295 as U32, 1 as U32, 32 as U32)
+	match hugeT.Validate() {
+		.Ok(_) => t.Error("expected t upper-bound rejection")
+		.Err(e) => t.Assert(e.ToString().Contains("iterations"))
+	}
+	var hugeTag = Params.New(.Argon2id, 64 as U32, 1 as U32, 1 as U32, 2000 as U32)
+	match hugeTag.Validate() {
+		.Ok(_) => t.Error("expected tagLen upper-bound rejection")
+		.Err(e) => t.Assert(e.ToString().Contains("tag length"))
+	}
+	var badSalt = Params.Default()
+	badSalt.saltLen = 4 as U32
+	match badSalt.Validate() {
+		.Ok(_) => t.Error("expected saltLen lower-bound rejection")
+		.Err(_) => {}
+	}
+	badSalt.saltLen = 2000 as U32
+	match badSalt.Validate() {
+		.Ok(_) => t.Error("expected saltLen upper-bound rejection")
+		.Err(_) => {}
+	}
+
+	// Untrusted PHC with U32-max memory or iterations is rejected by DecodePHC/VerifyPassword.
+	let hugeMPhc = "$argon2id$v=19$m=4294967295,t=1,p=1$c29tZXNhbHQ$YWJjZGVm"
+	let hugeTPhc = "$argon2id$v=19$m=64,t=4294967295,p=1$c29tZXNhbHQ$YWJjZGVm"
+	for bad in [hugeMPhc, hugeTPhc] {
+		match DecodePHC(bad) {
+			.Ok(_) => t.Error("expected DecodePHC rejection for " + bad)
+			.Err(e) => t.Assert(e.ToString().Contains("InvalidParams") || e.ToString().Contains("InvalidPhc"))
+		}
+		match VerifyPassword("pw", bad) {
+			.Ok(_) => t.Error("expected VerifyPassword rejection for " + bad)
+			.Err(_) => {}
+		}
+	}
+
+	// Long salts are rejected consistently at generation, PHC encode, and PHC decode.
+	match GenerateSalt(2000) {
+		.Ok(_) => t.Error("expected GenerateSalt upper-bound rejection")
+		.Err(_) => {}
+	}
+	let longSalt = RepeatByte(1 as U8, 2000)
+	let okHash = RepeatByte(2 as U8, 32)
+	match EncodePHC(PhcHash{
+		variant: .Argon2id
+		version: ARGON2_VERSION
+		memoryKiB: 64 as U32
+		iterations: 1 as U32
+		parallelism: 1 as U32
+		salt: longSalt
+		hash: okHash
+	}) {
+		.Ok(_) => t.Error("expected EncodePHC rejection for long salt")
+		.Err(_) => {}
+	}
+	let longSaltPhc = "$argon2id$v=19$m=64,t=1,p=1$" + Base64NoPadEncode(longSalt) + "$" + Base64NoPadEncode(okHash)
+	match DecodePHC(longSaltPhc) {
+		.Ok(_) => t.Error("expected DecodePHC rejection for long salt")
+		.Err(_) => {}
+	}
+	match VerifyPassword("pw", longSaltPhc) {
+		.Ok(_) => t.Error("expected VerifyPassword rejection for long salt")
+		.Err(_) => {}
+	}
+
+	// ZeroizeBytes overwrites in place without changing length.
+	let secret = StringToBytes("super-secret")
+	ZeroizeBytes(secret)
+	t.Equal(secret.Len(), 12)
+	var i = 0
+	for i < secret.Len() {
+		t.Equal(secret[i], 0 as U8)
+		i += 1
+	}
+	// A valid small hash still works after adding internal zeroization.
+	let params = Params.New(.Argon2id, 64 as U32, 1 as U32, 1 as U32, 32 as U32)
+	let phc = MustString(t, HashPasswordWithParams("still-works", params))
+	match VerifyPassword("still-works", phc) {
+		.Ok(ok) => t.Assert(ok)
+		.Err(e) => t.Error(e.ToString())
+	}
+}
+
+@Test
+fun TestAdversarialEmptyBoundsAndStrictPHCWhitespace(t: ^testing.Test) {
+	// Empty / zero-byte boundaries for BLAKE2b incremental APIs and H'.
+	let empty: List[U8] = []
+	let emptySlice = b""
+	match Blake2bHasher.New(32) {
+		.Ok(h0) => {
+			var h = h0
+			h.Update(empty)
+			h.UpdateSlice(emptySlice)
+			h.UpdateU32LE(0 as U32)
+			let viaStream = h.Finalize()
+			t.Equal(viaStream.Len(), 32)
+		}
+		.Err(e) => t.Error(e.ToString())
+	}
+	t.Equal(MustBytes(t, Blake2bLong(empty, 32)).Len(), 32)
+	t.Equal(MustBytes(t, Blake2bLong(empty, 1024)).Len(), 1024)
+	t.Assert(ConstantTimeEqualSlices(b"", b""))
+
+	// Empty salt and zero-length salt generation are rejected before allocation.
+	match HashRaw(StringToBytes("pw"), empty, Params.New(.Argon2id, 64 as U32, 1 as U32, 1 as U32, 32 as U32)) {
+		.Ok(_) => t.Error("expected error for empty salt")
+		.Err(_) => {}
+	}
+	match GenerateSalt(0) {
+		.Ok(_) => t.Error("expected GenerateSalt(0) rejection")
+		.Err(_) => {}
+	}
+
+	// Exact upper-bound parameters validate without running hash; one-past-limit rejects.
+	t.Assert(Params{
+		variant: .Argon2id
+		memoryKiB: MAX_MEMORY_KIB
+		iterations: MAX_ITERATIONS
+		parallelism: 1 as U32
+		tagLen: MAX_TAG_LEN
+		saltLen: MAX_SALT_LEN
+	}.Validate() == .Ok(.()))
+	let overM = Params.New(.Argon2id, MAX_MEMORY_KIB + 1 as U32, 1 as U32, 1 as U32, 32 as U32)
+	match overM.Validate() {
+		.Ok(_) => t.Error("expected m > MAX_MEMORY_KIB rejection")
+		.Err(_) => {}
+	}
+	let overT = Params.New(.Argon2id, 64 as U32, MAX_ITERATIONS + 1 as U32, 1 as U32, 32 as U32)
+	match overT.Validate() {
+		.Ok(_) => t.Error("expected t > MAX_ITERATIONS rejection")
+		.Err(_) => {}
+	}
+	let overTag = Params.New(.Argon2id, 64 as U32, 1 as U32, 1 as U32, MAX_TAG_LEN + 1 as U32)
+	match overTag.Validate() {
+		.Ok(_) => t.Error("expected tagLen > MAX_TAG_LEN rejection")
+		.Err(_) => {}
+	}
+
+	// Decision 7A: PHC numeric fields must never be trimmed; whitespace/plus signs reject.
+	let base = "$argon2id$v=19$m=64,t=1,p=1$c29tZXNhbHQ$YWJjZGVm"
+	match DecodePHC(base) {
+		.Ok(_) => {}
+		.Err(e) => t.Error(e.ToString())
+	}
+	let whitespacePhcs: List[String] = ["$argon2id$v=19$m= 64,t=1,p=1$c29tZXNhbHQ$YWJjZGVm", "$argon2id$v=19$m=64 ,t=1,p=1$c29tZXNhbHQ$YWJjZGVm", "$argon2id$v= 19$m=64,t=1,p=1$c29tZXNhbHQ$YWJjZGVm", "$argon2id$v=19$m=64,t=1,p= 1$c29tZXNhbHQ$YWJjZGVm", "$argon2id$v=19$m=+64,t=1,p=1$c29tZXNhbHQ$YWJjZGVm", " $argon2id$v=19$m=64,t=1,p=1$c29tZXNhbHQ$YWJjZGVm", "$argon2id$v=19$m=64,t=1,p=1$c29tZXNhbHQ$YWJjZGVm "]
+	for bad in whitespacePhcs {
+		match DecodePHC(bad) {
+			.Ok(_) => t.Error("expected strict PHC rejection for: ${bad}")
+			.Err(_) => {}
+		}
+	}
+}

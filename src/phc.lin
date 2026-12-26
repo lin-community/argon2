@@ -1,19 +1,16 @@
 //! PHC string format encoding/decoding, strict unpadded Base64, and constant-time comparison.
 
+// Static read-only Base64 alphabet in `.rodata` (zero heap allocation, `@NoGC` safe).
+const BASE64_ALPHABET: Slice[U8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
 /// Compares two byte lists in constant time (when lengths match) to prevent timing side-channels.
 pub fun ConstantTimeEqual(a: List[U8], b: List[U8]) -> Bool {
 	if a.Len() != b.Len() { return false }
-	var diff: U8 = 0 as U8
-	var i: I64 = 0
-	let n = a.Len()
-	for i < n {
-		diff = diff | a[i] ^ b[i]
-		i += 1
-	}
-	diff == 0 as U8
+	ConstantTimeEqualSlices(a.AsSlice(), b.AsSlice())
 }
 
 /// Compares two byte slices in constant time (when lengths match) to prevent timing side-channels.
+@NoGC
 pub fun ConstantTimeEqualSlices(a: Slice[U8], b: Slice[U8]) -> Bool {
 	if a.Len() != b.Len() { return false }
 	var diff: U8 = 0 as U8
@@ -27,9 +24,7 @@ pub fun ConstantTimeEqualSlices(a: Slice[U8], b: Slice[U8]) -> Bool {
 }
 
 /// Encodes bytes using standard Base64 alphabet (`+`, `/`) without `=` padding (PHC format).
-fun Base64NoPadEncode(data: List[U8]) -> String {
-	let alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-	let sb = StringBuilder.New()
+fun Base64NoPadAppend(var sb: StringBuilder, data: List[U8]) {
 	let n = data.Len()
 	var i: I64 = 0
 	for i < n {
@@ -39,19 +34,26 @@ fun Base64NoPadEncode(data: List[U8]) -> String {
 		let b1 = if has1 { data[i + 1] as I64 } else { 0 }
 		let b2 = if has2 { data[i + 2] as I64 } else { 0 }
 		let trip = b0 << 16 | b1 << 8 | b2
-		sb.AppendByte(alpha.ByteAt(trip >> 18 & 63))
-		sb.AppendByte(alpha.ByteAt(trip >> 12 & 63))
+		sb.AppendByte(BASE64_ALPHABET[trip >> 18 & 63])
+		sb.AppendByte(BASE64_ALPHABET[trip >> 12 & 63])
 		if has1 {
-			sb.AppendByte(alpha.ByteAt(trip >> 6 & 63))
+			sb.AppendByte(BASE64_ALPHABET[trip >> 6 & 63])
 		}
 		if has2 {
-			sb.AppendByte(alpha.ByteAt(trip & 63))
+			sb.AppendByte(BASE64_ALPHABET[trip & 63])
 		}
 		i += 3
 	}
+}
+
+fun Base64NoPadEncode(data: List[U8]) -> String {
+	var sb = StringBuilder.WithCapacity((data.Len() + 2) / 3 * 4)
+	Base64NoPadAppend(var sb, data)
 	sb.Build()
 }
 
+@NoGC
+@Inline
 fun Base64StdVal(b: U8) -> I64 {
 	if b >= b'A' && b <= b'Z' { return (b - b'A') as I64 }
 	if b >= b'a' && b <= b'z' { return (b - b'a') as I64 + 26 }
@@ -66,7 +68,7 @@ fun Base64NoPadDecode(s: String) -> List[U8] ! Argon2Error {
 	let n = s.Len()
 	let rem = n % 4
 	if rem == 1 { return .Err(.InvalidPhc("phc: invalid base64 length")) }
-	let out: List[U8] = []
+	let out = List[U8].WithCapacity(n / 4 * 3 + 2)
 	var i: I64 = 0
 	let fullEnd = n - rem
 	for i < fullEnd {
@@ -111,6 +113,7 @@ fun Base64NoPadDecode(s: String) -> List[U8] ! Argon2Error {
 	.Ok(out)
 }
 
+@NoGC
 fun ParseStrictU32(s: String) -> U32 ! Argon2Error {
 	let n = s.Len()
 	if n == 0 || n > 10 {
@@ -181,7 +184,8 @@ pub fun EncodePHC(phc: PhcHash) -> String ! Argon2Error {
 		return .Err(.InvalidPhc("phc: salt must be at least 8 bytes"))
 	}
 
-	let sb = StringBuilder.New()
+	let cap = 64 + (phc.salt.Len() + 2) / 3 * 4 + (phc.hash.Len() + 2) / 3 * 4
+	var sb = StringBuilder.WithCapacity(cap)
 	sb.Append("$")
 	sb.Append(phc.variant.Name())
 	sb.Append("$v=")
@@ -193,9 +197,9 @@ pub fun EncodePHC(phc: PhcHash) -> String ! Argon2Error {
 	sb.Append(",p=")
 	sb.AppendU64(phc.parallelism as U64)
 	sb.Append("$")
-	sb.Append(Base64NoPadEncode(phc.salt))
+	Base64NoPadAppend(var sb, phc.salt)
 	sb.Append("$")
-	sb.Append(Base64NoPadEncode(phc.hash))
+	Base64NoPadAppend(var sb, phc.hash)
 	.Ok(sb.Build())
 }
 
