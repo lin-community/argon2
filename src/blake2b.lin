@@ -54,6 +54,7 @@ pub struct Blake2bHasher {
 @NoGC
 fun NewKeyedUnchecked(key: Slice[U8], outLen: I64) -> Blake2bHasher {
 	let keyLen = key.Len()
+	// SAFETY: POD U64 array; all 8 lanes are initialized immediately below before use.
 	var h: Array[U64, 8] = unsafe mem.Uninit[Array[U64, 8]]()
 	h[0] = BLAKE2B_IV0 ^ 0x01010000 as U64 ^ keyLen as U64 << 8 as U64 ^ outLen as U64
 	h[1] = BLAKE2B_IV1
@@ -64,6 +65,7 @@ fun NewKeyedUnchecked(key: Slice[U8], outLen: I64) -> Blake2bHasher {
 	h[6] = BLAKE2B_IV6
 	h[7] = BLAKE2B_IV7
 
+	// SAFETY: POD byte buffer; only indices 0..bufLen are read, and slots are written before bufLen advances.
 	var buf: Array[U8, 128] = unsafe mem.Uninit[Array[U8, 128]]()
 	var bufLen: I64 = 0
 	if keyLen > 0 {
@@ -121,6 +123,7 @@ def Blake2bHasher {
 
 	@NoGC
 	fun Compress(var self, isFinal: Bool) {
+		// SAFETY: POD U64 array; all 16 message words are written in the loop immediately below before read.
 		var m: Array[U64, 16] = unsafe mem.Uninit[Array[U64, 16]]()
 		let bufSlice = self.buf.AsSlice()
 		var i: I64 = 0
@@ -129,6 +132,7 @@ def Blake2bHasher {
 			i += 1
 		}
 
+		// SAFETY: POD U64 array; all 16 working state words are initialized in the loop below before mixing.
 		var v: Array[U64, 16] = unsafe mem.Uninit[Array[U64, 16]]()
 		i = 0
 		for i < 8 {
@@ -269,6 +273,7 @@ def Blake2bHasher {
 
 	/// Finalizes the hash and returns the digest bytes of length `outLen`.
 	pub fun Finalize(var self) -> List[U8] {
+		// SAFETY: POD byte array fully populated by FinalizeInto before any byte is read.
 		var digest: Array[U8, 64] = unsafe mem.Uninit[Array[U8, 64]]()
 		self.FinalizeInto(var digest)
 		let out = List[U8].WithCapacity(self.outLen)
@@ -325,6 +330,7 @@ fun Blake2bLongSlice(data: Slice[U8], outLen: I64) -> List[U8] ! Argon2Error {
 		var h = NewKeyedUnchecked(b"", outLen)
 		h.UpdateU32LE(outLen as U32)
 		h.UpdateSlice(data)
+		// SAFETY: POD byte array fully populated by FinalizeInto before any byte is read.
 		var digest: Array[U8, 64] = unsafe mem.Uninit[Array[U8, 64]]()
 		h.FinalizeInto(var digest)
 		var j: I64 = 0
@@ -339,6 +345,7 @@ fun Blake2bLongSlice(data: Slice[U8], outLen: I64) -> List[U8] ! Argon2Error {
 	var h = NewKeyedUnchecked(b"", 64)
 	h.UpdateU32LE(outLen as U32)
 	h.UpdateSlice(data)
+	// SAFETY: POD byte array fully populated by FinalizeInto before any byte is read.
 	var v: Array[U8, 64] = unsafe mem.Uninit[Array[U8, 64]]()
 	h.FinalizeInto(var v)
 
@@ -364,6 +371,7 @@ fun Blake2bLongSlice(data: Slice[U8], outLen: I64) -> List[U8] ! Argon2Error {
 	let rem = outLen - 32 * r
 	var hl = NewKeyedUnchecked(b"", rem)
 	hl.UpdateSlice(v.AsSlice())
+	// SAFETY: POD byte array fully populated by FinalizeInto before any byte is read.
 	var last: Array[U8, 64] = unsafe mem.Uninit[Array[U8, 64]]()
 	hl.FinalizeInto(var last)
 	j = 0

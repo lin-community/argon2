@@ -159,6 +159,7 @@ pub fun ZeroizeBytes(data: List[U8]) {
 	let n = data.Len()
 	if n <= 0 { return }
 	fixed (data) {
+		// SAFETY: data is pinned by fixed and has length n > 0; mem.Zero clears exactly n bytes.
 		let p64 = unsafe data.AsPtr()
 		let p = p64 as *U8
 		unsafe mem.Zero(p, n)
@@ -170,6 +171,7 @@ fun ZeroizeU64(data: List[U64]) {
 	let n = data.Len()
 	if n <= 0 { return }
 	fixed (data) {
+		// SAFETY: data is pinned by fixed and has n > 0 U64 elements; mem.Zero clears exactly n * 8 bytes.
 		let p64 = unsafe data.AsPtr()
 		let p = p64 as *U8
 		unsafe mem.Zero(p, n * 8)
@@ -323,6 +325,7 @@ fun CompressInto(var x: Array[U64, 128], var y: Array[U64, 128], var out: Array[
 @NoGC
 fun NextAddresses(var addrBlock: Array[U64, 128], var inputBlock: Array[U64, 128], var zeroBlock: Array[U64, 128]) {
 	inputBlock[6] = inputBlock[6] + 1 as U64
+	// SAFETY: POD U64 array fully overwritten by CompressInto before any element is read.
 	var tmp: Array[U64, 128] = unsafe mem.Uninit[Array[U64, 128]]()
 	CompressInto(var zeroBlock, var inputBlock, var tmp)
 	CompressInto(var zeroBlock, var tmp, var addrBlock)
@@ -524,12 +527,14 @@ pub fun HashRawWithOptions(password: List[U8], salt: List[U8], secret: List[U8],
 	h0Hasher.Update(secret)
 	h0Hasher.UpdateU32LE(associatedData.Len() as U32)
 	h0Hasher.Update(associatedData)
+	// SAFETY: POD byte array fully overwritten by h0Hasher.FinalizeInto before any byte is read.
 	var h0: Array[U8, 64] = unsafe mem.Uninit[Array[U8, 64]]()
 	h0Hasher.FinalizeInto(var h0)
 
 	// Allocate memory matrix: memoryBlocks * 128 U64 words (single reservation, no growth copies)
 	let totalWords = memoryBlocks * ARGON2_BLOCK_U64S
 	var matrix = List[U64].WithCapacity(totalWords)
+	// SAFETY: WithCapacity(totalWords) reserves backing storage; SetLen + ZeroizeU64 initialize all words before read.
 	unsafe {
 		matrix.SetLen(totalWords)
 	}
@@ -537,15 +542,19 @@ pub fun HashRawWithOptions(password: List[U8], salt: List[U8], secret: List[U8],
 		ZeroizeU64(matrix)
 	}
 
+	// SAFETY: POD scratch arrays are fully written before read.
 	var rScratch: Array[U64, 128] = unsafe mem.Uninit[Array[U64, 128]]()
 	var zScratch: Array[U64, 128] = unsafe mem.Uninit[Array[U64, 128]]()
+	// SAFETY: pointers to rScratch and zScratch remain valid for the duration of this stack frame.
 	let rScratchPtr = unsafe rScratch.AsPtr()
 	let zScratchPtr = unsafe zScratch.AsPtr()
 	var finalBlock: Array[U64, 128] = Array.Zero()
+	// SAFETY: POD byte array fully populated before read.
 	var finalBytes: Array[U8, 1024] = unsafe mem.Uninit[Array[U8, 1024]]()
 	var zeroBlock: Array[U64, 128] = Array.Zero()
 
 	fixed (matrix) {
+		// SAFETY: matrix is pinned by fixed for the duration of InitLanes and fill loops.
 		let memPtr = unsafe matrix.AsPtr()
 		try InitLanes(memPtr, h0, lanes, laneLength)
 		FillMatrix(memPtr, params, lanes, passes, memoryBlocks, laneLength, segmentLength, rScratchPtr, zScratchPtr, var zeroBlock)
