@@ -461,14 +461,19 @@ fun TestAdversarialEmptyBoundsAndStrictPHCWhitespace(t: ^testing.Test) {
 	}
 
 	// Exact upper-bound parameters validate without running hash; one-past-limit rejects.
-	t.Assert(Params{
+	// WORKAROUND(lin): avoid `Result[Unit, E] == .Ok(.())` whose equality codegen diverges between --opt none and --opt speed.
+	let maxParams = Params{
 		variant: .Argon2id
 		memoryKiB: MAX_MEMORY_KIB
 		iterations: MAX_ITERATIONS
 		parallelism: 1 as U32
 		tagLen: MAX_TAG_LEN
 		saltLen: MAX_SALT_LEN
-	}.Validate() == .Ok(.()))
+	}
+	match maxParams.Validate() {
+		.Ok(_) => {}
+		.Err(e) => t.Error(e.ToString())
+	}
 	let overM = Params.New(.Argon2id, MAX_MEMORY_KIB + 1 as U32, 1 as U32, 1 as U32, 32 as U32)
 	match overM.Validate() {
 		.Ok(_) => t.Error("expected m > MAX_MEMORY_KIB rejection")
@@ -504,6 +509,128 @@ fun TestAdversarialEmptyBoundsAndStrictPHCWhitespace(t: ^testing.Test) {
 		match DecodePHC(bad) {
 			.Ok(_) => t.Error("expected strict PHC rejection for: ${bad}")
 			.Err(_) => {}
+		}
+	}
+}
+
+@Test
+fun TestMultiLaneParallelParityAndLargeBlake2bStreaming(t: ^testing.Test) {
+	// Exercise parallel multi-lane path (lanes > 1 && segmentLength >= 32) across all 3 variants
+	// and verify bit-for-bit parity against sequential single-threaded execution + repeated determinism.
+	let pw = StringToBytes("parallel-multilane-password")
+	let salt = StringToBytes("0123456789abcdef")
+	let variants: List[Variant] = [.Argon2d, .Argon2i, .Argon2id]
+	for v in variants {
+		for lanes in [2 as U32, 4 as U32] {
+			let params = Params.New(v, 1024 as U32, 2 as U32, lanes, 32 as U32)
+			let h1 = MustBytes(t, HashRaw(pw, salt, params))
+			let h2 = MustBytes(t, HashRaw(pw, salt, params))
+			t.Equal(h1.Len(), 32)
+			t.Assert(ConstantTimeEqual(h1, h2))
+
+			// Verify parallel FillMatrix matches sequential FillLaneSlice bit-for-bit.
+			let pI64 = lanes as I64
+			let passes = 2
+			let memoryBlocks = 1024 / (ARGON2_SYNC_POINTS * pI64) * (ARGON2_SYNC_POINTS * pI64)
+			let laneLength = memoryBlocks / pI64
+			let segmentLength = laneLength / ARGON2_SYNC_POINTS
+
+			var h0Hasher = NewKeyedUnchecked(b"", 64)
+			h0Hasher.UpdateU32LE(lanes)
+			h0Hasher.UpdateU32LE(32 as U32)
+			h0Hasher.UpdateU32LE(1024 as U32)
+			h0Hasher.UpdateU32LE(2 as U32)
+			h0Hasher.UpdateU32LE(ARGON2_VERSION)
+			h0Hasher.UpdateU32LE(v.TypeCode())
+			h0Hasher.UpdateU32LE(pw.Len() as U32)
+			h0Hasher.Update(pw)
+			h0Hasher.UpdateU32LE(salt.Len() as U32)
+			h0Hasher.Update(salt)
+			h0Hasher.UpdateU32LE(0 as U32)
+			h0Hasher.UpdateU32LE(0 as U32)
+			var h0: Array[U8, 64] = Array.Zero()
+			h0Hasher.FinalizeInto(var h0)
+
+			let totalWords = memoryBlocks * ARGON2_BLOCK_U64S
+			let seqMat = List[U64].WithCapacity(totalWords)
+			unsafe {
+				seqMat.SetLen(totalWords)
+			}
+			let rBuf: Array[U64, 128] = Array.Zero()
+			let zBuf: Array[U64, 128] = Array.Zero()
+			var zeroBlk: Array[U64, 128] = Array.Zero()
+			var finalBlk: Array[U64, 128] = Array.Zero()
+			let finalBytes: Array[U8, 1024] = Array.Zero()
+			fixed (seqMat) {
+				unsafe {
+					let mp = seqMat.AsPtr()
+					InitLanes(mp, h0, pI64, laneLength)
+					var pass: I64 = 0
+					for pass < passes {
+						var slice: I64 = 0
+						for slice < ARGON2_SYNC_POINTS {
+							var lane: I64 = 0
+							for lane < pI64 {
+								FillLaneSlice(
+									mp,
+									v,
+									pI64,
+									passes,
+									memoryBlocks,
+									laneLength,
+									segmentLength,
+									pass,
+									slice,
+									lane,
+									rBuf.AsPtr(),
+									zBuf.AsPtr(),
+									var zeroBlk,
+								)
+								lane += 1
+							}
+							slice += 1
+						}
+						pass += 1
+					}
+					FinalizeLanes(mp, pI64, laneLength, var finalBlk)
+					let fbp = finalBytes.AsPtr()
+					var fi: I64 = 0
+					for fi < 128 {
+						StoreU64LEPtr(fbp, fi << 3, finalBlk[fi])
+						fi += 1
+					}
+				}
+			}
+			let seqTag = MustBytes(t, Blake2bLongSlice(finalBytes.AsSlice(), 32))
+			t.Assert(ConstantTimeEqual(h1, seqTag))
+		}
+	}
+
+	// Verify BLAKE2b zero-copy multi-block streaming across exact 128-byte boundaries and arbitrary splits.
+	for totalLen in [0, 1, 127, 128, 129, 255, 256, 257, 513, 1024] {
+		let data = List[U8].WithCapacity(totalLen)
+		var i: I64 = 0
+		for i < totalLen {
+			data.Push((i * 73 + 19 & 0xFF) as U8)
+			i += 1
+		}
+		let expected = MustBytes(t, Blake2b(data, 64))
+		let sl = data.AsSlice()
+		for step in [1, 7, 64, 128, 192, 300] {
+			match Blake2bHasher.New(64) {
+				.Ok(h0) => {
+					var h = h0
+					var off: I64 = 0
+					for off < totalLen {
+						let rem = totalLen - off
+						let take = if rem < step { rem } else { step }
+						h.UpdateSlice(sl[off..off + take])
+						off += take
+					}
+					t.Assert(ConstantTimeEqual(expected, h.Finalize()))
+				}
+				.Err(e) => t.Error(e.ToString())
+			}
 		}
 	}
 }
