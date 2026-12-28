@@ -8,7 +8,7 @@ fun BytesToHex(data: List[U8]) -> String {
 	var i: I64 = 0
 	for i < data.Len() {
 		let b = data[i] as I64
-		sb.AppendByte(hex.ByteAt(b >> 4 & 15))
+		sb.AppendByte(hex.ByteAt((b >> 4) & 15))
 		sb.AppendByte(hex.ByteAt(b & 15))
 		i += 1
 	}
@@ -48,13 +48,22 @@ fun MustString(t: ^testing.Test, res: String ! Argon2Error) -> String {
 @Test
 fun TestBlake2bRfc7693Vectors(t: ^testing.Test) {
 	let empty: List[U8] = []
-	t.Equal(BytesToHex(MustBytes(t, Blake2b(empty, 64))), "786a02f742015903c6c6fd852552d272912f4740e15847618a86e217f71f5419d25e1031afee585313896444934eb04b903a685b1448b755d56f701afe9be2ce")
+	t.Equal(
+		BytesToHex(MustBytes(t, Blake2b(empty, 64))),
+		"786a02f742015903c6c6fd852552d272912f4740e15847618a86e217f71f5419d25e1031afee585313896444934eb04b903a685b1448b755d56f701afe9be2ce",
+	)
 
 	let abc = StringToBytes("abc")
-	t.Equal(BytesToHex(MustBytes(t, Blake2b(abc, 64))), "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923")
+	t.Equal(
+		BytesToHex(MustBytes(t, Blake2b(abc, 64))),
+		"ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923",
+	)
 
 	t.Equal(MustBytes(t, Blake2b(abc, 1)).Len(), 1)
-	t.Equal(BytesToHex(MustBytes(t, Blake2b(abc, 32))), "bddd813c634239723171ef3fee98579b94964e3bb1cb3e427262c8c068d52319")
+	t.Equal(
+		BytesToHex(MustBytes(t, Blake2b(abc, 32))),
+		"bddd813c634239723171ef3fee98579b94964e3bb1cb3e427262c8c068d52319",
+	)
 }
 
 @Test
@@ -306,7 +315,22 @@ fun TestInvalidParamsAndPhcErrors(t: ^testing.Test) {
 		.Err(_) => {}
 	}
 
-	let badPhcs: List[String] = ["", "argon2id$v=19$m=64,t=2,p=1$c29tZXNhbHQ$YWJjZGVm", "$argon2id$v=19$m=64,t=2,p=1$c29tZXNhbHQ", "$argon2x$v=19$m=64,t=2,p=1$c29tZXNhbHQ$YWJjZGVm", "$argon2id$v=16$m=64,t=2,p=1$c29tZXNhbHQ$YWJjZGVm", "$argon2id$ver=19$m=64,t=2,p=1$c29tZXNhbHQ$YWJjZGVm", "$argon2id$v=19$t=2,m=64,p=1$c29tZXNhbHQ$YWJjZGVm", "$argon2id$v=19$m=064,t=2,p=1$c29tZXNhbHQ$YWJjZGVm", "$argon2id$v=19$m=4,t=2,p=1$c29tZXNhbHQ$YWJjZGVm", "$argon2id$v=19$m=64,t=2,p=1$c29tZXNhbHQ=$YWJjZGVm", "$argon2id$v=19$m=64,t=2,p=1$c29tZXNhbHQ!$YWJjZGVm", "$argon2id$v=19$m=64,t=2,p=1$c29tZXNhbH$YWJjZGVm", "$argon2id$v=19$m=64,t=2,p=1$c29tZQ$YWJjZGVm", "$argon2id$v=19$m=64,t=2,p=1$c29tZXNhbHQ$YWJj"]
+	let badPhcs: List[String] = [
+		"",
+		"argon2id$v=19$m=64,t=2,p=1$c29tZXNhbHQ$YWJjZGVm",
+		"$argon2id$v=19$m=64,t=2,p=1$c29tZXNhbHQ",
+		"$argon2x$v=19$m=64,t=2,p=1$c29tZXNhbHQ$YWJjZGVm",
+		"$argon2id$v=16$m=64,t=2,p=1$c29tZXNhbHQ$YWJjZGVm",
+		"$argon2id$ver=19$m=64,t=2,p=1$c29tZXNhbHQ$YWJjZGVm",
+		"$argon2id$v=19$t=2,m=64,p=1$c29tZXNhbHQ$YWJjZGVm",
+		"$argon2id$v=19$m=064,t=2,p=1$c29tZXNhbHQ$YWJjZGVm",
+		"$argon2id$v=19$m=4,t=2,p=1$c29tZXNhbHQ$YWJjZGVm",
+		"$argon2id$v=19$m=64,t=2,p=1$c29tZXNhbHQ=$YWJjZGVm",
+		"$argon2id$v=19$m=64,t=2,p=1$c29tZXNhbHQ!$YWJjZGVm",
+		"$argon2id$v=19$m=64,t=2,p=1$c29tZXNhbH$YWJjZGVm",
+		"$argon2id$v=19$m=64,t=2,p=1$c29tZQ$YWJjZGVm",
+		"$argon2id$v=19$m=64,t=2,p=1$c29tZXNhbHQ$YWJj",
+	]
 	for bad in badPhcs {
 		match DecodePHC(bad) {
 			.Ok(_) => t.Error("expected DecodePHC error for: ${bad}")
@@ -328,7 +352,7 @@ fun TestParameterUpperBoundsAndZeroization(t: ^testing.Test) {
 		.Ok(_) => t.Error("expected t upper-bound rejection")
 		.Err(e) => t.Assert(e.ToString().Contains("iterations"))
 	}
-	var hugeTag = Params.New(.Argon2id, 64 as U32, 1 as U32, 1 as U32, 2000 as U32)
+	let hugeTag = Params.New(.Argon2id, 64 as U32, 1 as U32, 1 as U32, 2000 as U32)
 	match hugeTag.Validate() {
 		.Ok(_) => t.Error("expected tagLen upper-bound rejection")
 		.Err(e) => t.Assert(e.ToString().Contains("tag length"))
@@ -467,7 +491,15 @@ fun TestAdversarialEmptyBoundsAndStrictPHCWhitespace(t: ^testing.Test) {
 		.Ok(_) => {}
 		.Err(e) => t.Error(e.ToString())
 	}
-	let whitespacePhcs: List[String] = ["$argon2id$v=19$m= 64,t=1,p=1$c29tZXNhbHQ$YWJjZGVm", "$argon2id$v=19$m=64 ,t=1,p=1$c29tZXNhbHQ$YWJjZGVm", "$argon2id$v= 19$m=64,t=1,p=1$c29tZXNhbHQ$YWJjZGVm", "$argon2id$v=19$m=64,t=1,p= 1$c29tZXNhbHQ$YWJjZGVm", "$argon2id$v=19$m=+64,t=1,p=1$c29tZXNhbHQ$YWJjZGVm", " $argon2id$v=19$m=64,t=1,p=1$c29tZXNhbHQ$YWJjZGVm", "$argon2id$v=19$m=64,t=1,p=1$c29tZXNhbHQ$YWJjZGVm "]
+	let whitespacePhcs: List[String] = [
+		"$argon2id$v=19$m= 64,t=1,p=1$c29tZXNhbHQ$YWJjZGVm",
+		"$argon2id$v=19$m=64 ,t=1,p=1$c29tZXNhbHQ$YWJjZGVm",
+		"$argon2id$v= 19$m=64,t=1,p=1$c29tZXNhbHQ$YWJjZGVm",
+		"$argon2id$v=19$m=64,t=1,p= 1$c29tZXNhbHQ$YWJjZGVm",
+		"$argon2id$v=19$m=+64,t=1,p=1$c29tZXNhbHQ$YWJjZGVm",
+		" $argon2id$v=19$m=64,t=1,p=1$c29tZXNhbHQ$YWJjZGVm",
+		"$argon2id$v=19$m=64,t=1,p=1$c29tZXNhbHQ$YWJjZGVm ",
+	]
 	for bad in whitespacePhcs {
 		match DecodePHC(bad) {
 			.Ok(_) => t.Error("expected strict PHC rejection for: ${bad}")

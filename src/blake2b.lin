@@ -12,10 +12,6 @@ const BLAKE2B_IV5: U64 = 0x9b05688c2b3e6c1f as U64
 const BLAKE2B_IV6: U64 = 0x1f83d9abfb41bd6b as U64
 const BLAKE2B_IV7: U64 = 0x5be0cd19137e2179 as U64
 
-// Static read-only BLAKE2b message schedule `SIGMA[10][16]` in `.rodata`
-// (zero heap allocation, `@NoGC` compatible).
-const BLAKE2B_SIGMA: Slice[I64] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3, 11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4, 7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8, 9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13, 2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9, 12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11, 13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10, 6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5, 10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0]
-
 @NoGC
 @Inline
 fun Rotr64(x: U64, n: U64) -> U64 {
@@ -24,21 +20,14 @@ fun Rotr64(x: U64, n: U64) -> U64 {
 
 @NoGC
 @Inline
-fun LoadU64LE(buf: Slice[U8], off: I64) -> U64 {
-	buf[off] as U64 | buf[off + 1] as U64 << 8 as U64 | buf[off + 2] as U64 << 16 as U64 | buf[off + 3] as U64 << 24 as U64 | buf[off + 4] as U64 << 32 as U64 | buf[off + 5] as U64 << 40 as U64 | buf[off + 6] as U64 << 48 as U64 | buf[off + 7] as U64 << 56 as U64
-}
-
-@NoGC
-@Inline
-fun Blake2bG(var v: Array[U64, 16], a: I64, b: I64, c: I64, d: I64, x: U64, y: U64) {
-	v[a] = v[a] + v[b] + x
-	v[d] = Rotr64(v[d] ^ v[a], 32 as U64)
-	v[c] = v[c] + v[d]
-	v[b] = Rotr64(v[b] ^ v[c], 24 as U64)
-	v[a] = v[a] + v[b] + y
-	v[d] = Rotr64(v[d] ^ v[a], 16 as U64)
-	v[c] = v[c] + v[d]
-	v[b] = Rotr64(v[b] ^ v[c], 63 as U64)
+fun LoadU64LEPtr(p: *U8, off: I64) -> U64 {
+	// SAFETY: Caller guarantees `p + off .. p + off + 8` is in-bounds and valid.
+	unsafe {
+		(p[off] as U64) | ((p[off + 1] as U64) << 8u64) | ((p[off + 2] as U64) << 16u64) |
+			((p[off + 3] as U64) << 24u64) | ((p[off + 4] as U64) << 32u64) |
+			((p[off + 5] as U64) << 40u64) | ((p[off + 6] as U64) << 48u64) |
+			((p[off + 7] as U64) << 56u64)
+	}
 }
 
 /// Incremental RFC 7693 BLAKE2b hasher supporting 1..64 byte digests and optional keys (0..64 bytes).
@@ -56,7 +45,7 @@ fun NewKeyedUnchecked(key: Slice[U8], outLen: I64) -> Blake2bHasher {
 	let keyLen = key.Len()
 	// SAFETY: POD U64 array; all 8 lanes are initialized immediately below before use.
 	var h: Array[U64, 8] = unsafe mem.Uninit[Array[U64, 8]]()
-	h[0] = BLAKE2B_IV0 ^ 0x01010000 as U64 ^ keyLen as U64 << 8 as U64 ^ outLen as U64
+	h[0] = BLAKE2B_IV0 ^ (0x01010000 as U64) ^ ((keyLen as U64) << (8 as U64)) ^ (outLen as U64)
 	h[1] = BLAKE2B_IV1
 	h[2] = BLAKE2B_IV2
 	h[3] = BLAKE2B_IV3
@@ -123,69 +112,856 @@ def Blake2bHasher {
 
 	@NoGC
 	fun Compress(var self, isFinal: Bool) {
-		// SAFETY: POD U64 array; all 16 message words are written in the loop immediately below before read.
-		var m: Array[U64, 16] = unsafe mem.Uninit[Array[U64, 16]]()
 		let bufSlice = self.buf.AsSlice()
-		var i: I64 = 0
-		for i < 16 {
-			m[i] = LoadU64LE(bufSlice, i * 8)
-			i += 1
+		var m0: U64 = 0u64
+		var m1: U64 = 0u64
+		var m2: U64 = 0u64
+		var m3: U64 = 0u64
+		var m4: U64 = 0u64
+		var m5: U64 = 0u64
+		var m6: U64 = 0u64
+		var m7: U64 = 0u64
+		var m8: U64 = 0u64
+		var m9: U64 = 0u64
+		var m10: U64 = 0u64
+		var m11: U64 = 0u64
+		var m12: U64 = 0u64
+		var m13: U64 = 0u64
+		var m14: U64 = 0u64
+		var m15: U64 = 0u64
+		fixed (bufSlice) {
+			// SAFETY: `self.buf` is a 128-byte array pinned by `fixed`; all 16 8-byte loads lie in `0..128`.
+			unsafe {
+				let p = bufSlice.AsPtr()
+				m0 = LoadU64LEPtr(p, 0)
+				m1 = LoadU64LEPtr(p, 8)
+				m2 = LoadU64LEPtr(p, 16)
+				m3 = LoadU64LEPtr(p, 24)
+				m4 = LoadU64LEPtr(p, 32)
+				m5 = LoadU64LEPtr(p, 40)
+				m6 = LoadU64LEPtr(p, 48)
+				m7 = LoadU64LEPtr(p, 56)
+				m8 = LoadU64LEPtr(p, 64)
+				m9 = LoadU64LEPtr(p, 72)
+				m10 = LoadU64LEPtr(p, 80)
+				m11 = LoadU64LEPtr(p, 88)
+				m12 = LoadU64LEPtr(p, 96)
+				m13 = LoadU64LEPtr(p, 104)
+				m14 = LoadU64LEPtr(p, 112)
+				m15 = LoadU64LEPtr(p, 120)
+			}
 		}
 
-		// SAFETY: POD U64 array; all 16 working state words are initialized in the loop below before mixing.
-		var v: Array[U64, 16] = unsafe mem.Uninit[Array[U64, 16]]()
-		i = 0
-		for i < 8 {
-			v[i] = self.h[i]
-			i += 1
+		var v0 = self.h[0]
+		var v1 = self.h[1]
+		var v2 = self.h[2]
+		var v3 = self.h[3]
+		var v4 = self.h[4]
+		var v5 = self.h[5]
+		var v6 = self.h[6]
+		var v7 = self.h[7]
+		var v8 = BLAKE2B_IV0
+		var v9 = BLAKE2B_IV1
+		var v10 = BLAKE2B_IV2
+		var v11 = BLAKE2B_IV3
+		var v12 = BLAKE2B_IV4 ^ self.t0
+		var v13 = BLAKE2B_IV5 ^ self.t1
+		var v14 = if isFinal {
+			BLAKE2B_IV6 ^ 0xFFFFFFFFFFFFFFFFu64
+		} else {
+			BLAKE2B_IV6
 		}
-		v[8] = BLAKE2B_IV0
-		v[9] = BLAKE2B_IV1
-		v[10] = BLAKE2B_IV2
-		v[11] = BLAKE2B_IV3
-		v[12] = BLAKE2B_IV4 ^ self.t0
-		v[13] = BLAKE2B_IV5 ^ self.t1
-		v[14] = BLAKE2B_IV6
-		if isFinal {
-			v[14] = BLAKE2B_IV6 ^ 0xFFFFFFFFFFFFFFFF as U64
-		}
-		v[15] = BLAKE2B_IV7
+		var v15 = BLAKE2B_IV7
 
-		var r: I64 = 0
-		for r < 12 {
-			let s = (if r >= 10 { r - 10 } else { r }) * 16
-			let m0 = m[BLAKE2B_SIGMA[s]]
-			let m1 = m[BLAKE2B_SIGMA[s + 1]]
-			let m2 = m[BLAKE2B_SIGMA[s + 2]]
-			let m3 = m[BLAKE2B_SIGMA[s + 3]]
-			let m4 = m[BLAKE2B_SIGMA[s + 4]]
-			let m5 = m[BLAKE2B_SIGMA[s + 5]]
-			let m6 = m[BLAKE2B_SIGMA[s + 6]]
-			let m7 = m[BLAKE2B_SIGMA[s + 7]]
-			let m8 = m[BLAKE2B_SIGMA[s + 8]]
-			let m9 = m[BLAKE2B_SIGMA[s + 9]]
-			let m10 = m[BLAKE2B_SIGMA[s + 10]]
-			let m11 = m[BLAKE2B_SIGMA[s + 11]]
-			let m12 = m[BLAKE2B_SIGMA[s + 12]]
-			let m13 = m[BLAKE2B_SIGMA[s + 13]]
-			let m14 = m[BLAKE2B_SIGMA[s + 14]]
-			let m15 = m[BLAKE2B_SIGMA[s + 15]]
-			Blake2bG(var v, 0, 4, 8, 12, m0, m1)
-			Blake2bG(var v, 1, 5, 9, 13, m2, m3)
-			Blake2bG(var v, 2, 6, 10, 14, m4, m5)
-			Blake2bG(var v, 3, 7, 11, 15, m6, m7)
-			Blake2bG(var v, 0, 5, 10, 15, m8, m9)
-			Blake2bG(var v, 1, 6, 11, 12, m10, m11)
-			Blake2bG(var v, 2, 7, 8, 13, m12, m13)
-			Blake2bG(var v, 3, 4, 9, 14, m14, m15)
-			r += 1
-		}
+		// Round 0
+		v0 = v0 + v4 + m0
+		v12 = bits.RotateRight64(v12 ^ v0, 32)
+		v8 = v8 + v12
+		v4 = bits.RotateRight64(v4 ^ v8, 24)
+		v0 = v0 + v4 + m1
+		v12 = bits.RotateRight64(v12 ^ v0, 16)
+		v8 = v8 + v12
+		v4 = bits.RotateRight64(v4 ^ v8, 63)
+		v1 = v1 + v5 + m2
+		v13 = bits.RotateRight64(v13 ^ v1, 32)
+		v9 = v9 + v13
+		v5 = bits.RotateRight64(v5 ^ v9, 24)
+		v1 = v1 + v5 + m3
+		v13 = bits.RotateRight64(v13 ^ v1, 16)
+		v9 = v9 + v13
+		v5 = bits.RotateRight64(v5 ^ v9, 63)
+		v2 = v2 + v6 + m4
+		v14 = bits.RotateRight64(v14 ^ v2, 32)
+		v10 = v10 + v14
+		v6 = bits.RotateRight64(v6 ^ v10, 24)
+		v2 = v2 + v6 + m5
+		v14 = bits.RotateRight64(v14 ^ v2, 16)
+		v10 = v10 + v14
+		v6 = bits.RotateRight64(v6 ^ v10, 63)
+		v3 = v3 + v7 + m6
+		v15 = bits.RotateRight64(v15 ^ v3, 32)
+		v11 = v11 + v15
+		v7 = bits.RotateRight64(v7 ^ v11, 24)
+		v3 = v3 + v7 + m7
+		v15 = bits.RotateRight64(v15 ^ v3, 16)
+		v11 = v11 + v15
+		v7 = bits.RotateRight64(v7 ^ v11, 63)
+		v0 = v0 + v5 + m8
+		v15 = bits.RotateRight64(v15 ^ v0, 32)
+		v10 = v10 + v15
+		v5 = bits.RotateRight64(v5 ^ v10, 24)
+		v0 = v0 + v5 + m9
+		v15 = bits.RotateRight64(v15 ^ v0, 16)
+		v10 = v10 + v15
+		v5 = bits.RotateRight64(v5 ^ v10, 63)
+		v1 = v1 + v6 + m10
+		v12 = bits.RotateRight64(v12 ^ v1, 32)
+		v11 = v11 + v12
+		v6 = bits.RotateRight64(v6 ^ v11, 24)
+		v1 = v1 + v6 + m11
+		v12 = bits.RotateRight64(v12 ^ v1, 16)
+		v11 = v11 + v12
+		v6 = bits.RotateRight64(v6 ^ v11, 63)
+		v2 = v2 + v7 + m12
+		v13 = bits.RotateRight64(v13 ^ v2, 32)
+		v8 = v8 + v13
+		v7 = bits.RotateRight64(v7 ^ v8, 24)
+		v2 = v2 + v7 + m13
+		v13 = bits.RotateRight64(v13 ^ v2, 16)
+		v8 = v8 + v13
+		v7 = bits.RotateRight64(v7 ^ v8, 63)
+		v3 = v3 + v4 + m14
+		v14 = bits.RotateRight64(v14 ^ v3, 32)
+		v9 = v9 + v14
+		v4 = bits.RotateRight64(v4 ^ v9, 24)
+		v3 = v3 + v4 + m15
+		v14 = bits.RotateRight64(v14 ^ v3, 16)
+		v9 = v9 + v14
+		v4 = bits.RotateRight64(v4 ^ v9, 63)
+		// Round 1
+		v0 = v0 + v4 + m14
+		v12 = bits.RotateRight64(v12 ^ v0, 32)
+		v8 = v8 + v12
+		v4 = bits.RotateRight64(v4 ^ v8, 24)
+		v0 = v0 + v4 + m10
+		v12 = bits.RotateRight64(v12 ^ v0, 16)
+		v8 = v8 + v12
+		v4 = bits.RotateRight64(v4 ^ v8, 63)
+		v1 = v1 + v5 + m4
+		v13 = bits.RotateRight64(v13 ^ v1, 32)
+		v9 = v9 + v13
+		v5 = bits.RotateRight64(v5 ^ v9, 24)
+		v1 = v1 + v5 + m8
+		v13 = bits.RotateRight64(v13 ^ v1, 16)
+		v9 = v9 + v13
+		v5 = bits.RotateRight64(v5 ^ v9, 63)
+		v2 = v2 + v6 + m9
+		v14 = bits.RotateRight64(v14 ^ v2, 32)
+		v10 = v10 + v14
+		v6 = bits.RotateRight64(v6 ^ v10, 24)
+		v2 = v2 + v6 + m15
+		v14 = bits.RotateRight64(v14 ^ v2, 16)
+		v10 = v10 + v14
+		v6 = bits.RotateRight64(v6 ^ v10, 63)
+		v3 = v3 + v7 + m13
+		v15 = bits.RotateRight64(v15 ^ v3, 32)
+		v11 = v11 + v15
+		v7 = bits.RotateRight64(v7 ^ v11, 24)
+		v3 = v3 + v7 + m6
+		v15 = bits.RotateRight64(v15 ^ v3, 16)
+		v11 = v11 + v15
+		v7 = bits.RotateRight64(v7 ^ v11, 63)
+		v0 = v0 + v5 + m1
+		v15 = bits.RotateRight64(v15 ^ v0, 32)
+		v10 = v10 + v15
+		v5 = bits.RotateRight64(v5 ^ v10, 24)
+		v0 = v0 + v5 + m12
+		v15 = bits.RotateRight64(v15 ^ v0, 16)
+		v10 = v10 + v15
+		v5 = bits.RotateRight64(v5 ^ v10, 63)
+		v1 = v1 + v6 + m0
+		v12 = bits.RotateRight64(v12 ^ v1, 32)
+		v11 = v11 + v12
+		v6 = bits.RotateRight64(v6 ^ v11, 24)
+		v1 = v1 + v6 + m2
+		v12 = bits.RotateRight64(v12 ^ v1, 16)
+		v11 = v11 + v12
+		v6 = bits.RotateRight64(v6 ^ v11, 63)
+		v2 = v2 + v7 + m11
+		v13 = bits.RotateRight64(v13 ^ v2, 32)
+		v8 = v8 + v13
+		v7 = bits.RotateRight64(v7 ^ v8, 24)
+		v2 = v2 + v7 + m7
+		v13 = bits.RotateRight64(v13 ^ v2, 16)
+		v8 = v8 + v13
+		v7 = bits.RotateRight64(v7 ^ v8, 63)
+		v3 = v3 + v4 + m5
+		v14 = bits.RotateRight64(v14 ^ v3, 32)
+		v9 = v9 + v14
+		v4 = bits.RotateRight64(v4 ^ v9, 24)
+		v3 = v3 + v4 + m3
+		v14 = bits.RotateRight64(v14 ^ v3, 16)
+		v9 = v9 + v14
+		v4 = bits.RotateRight64(v4 ^ v9, 63)
+		// Round 2
+		v0 = v0 + v4 + m11
+		v12 = bits.RotateRight64(v12 ^ v0, 32)
+		v8 = v8 + v12
+		v4 = bits.RotateRight64(v4 ^ v8, 24)
+		v0 = v0 + v4 + m8
+		v12 = bits.RotateRight64(v12 ^ v0, 16)
+		v8 = v8 + v12
+		v4 = bits.RotateRight64(v4 ^ v8, 63)
+		v1 = v1 + v5 + m12
+		v13 = bits.RotateRight64(v13 ^ v1, 32)
+		v9 = v9 + v13
+		v5 = bits.RotateRight64(v5 ^ v9, 24)
+		v1 = v1 + v5 + m0
+		v13 = bits.RotateRight64(v13 ^ v1, 16)
+		v9 = v9 + v13
+		v5 = bits.RotateRight64(v5 ^ v9, 63)
+		v2 = v2 + v6 + m5
+		v14 = bits.RotateRight64(v14 ^ v2, 32)
+		v10 = v10 + v14
+		v6 = bits.RotateRight64(v6 ^ v10, 24)
+		v2 = v2 + v6 + m2
+		v14 = bits.RotateRight64(v14 ^ v2, 16)
+		v10 = v10 + v14
+		v6 = bits.RotateRight64(v6 ^ v10, 63)
+		v3 = v3 + v7 + m15
+		v15 = bits.RotateRight64(v15 ^ v3, 32)
+		v11 = v11 + v15
+		v7 = bits.RotateRight64(v7 ^ v11, 24)
+		v3 = v3 + v7 + m13
+		v15 = bits.RotateRight64(v15 ^ v3, 16)
+		v11 = v11 + v15
+		v7 = bits.RotateRight64(v7 ^ v11, 63)
+		v0 = v0 + v5 + m10
+		v15 = bits.RotateRight64(v15 ^ v0, 32)
+		v10 = v10 + v15
+		v5 = bits.RotateRight64(v5 ^ v10, 24)
+		v0 = v0 + v5 + m14
+		v15 = bits.RotateRight64(v15 ^ v0, 16)
+		v10 = v10 + v15
+		v5 = bits.RotateRight64(v5 ^ v10, 63)
+		v1 = v1 + v6 + m3
+		v12 = bits.RotateRight64(v12 ^ v1, 32)
+		v11 = v11 + v12
+		v6 = bits.RotateRight64(v6 ^ v11, 24)
+		v1 = v1 + v6 + m6
+		v12 = bits.RotateRight64(v12 ^ v1, 16)
+		v11 = v11 + v12
+		v6 = bits.RotateRight64(v6 ^ v11, 63)
+		v2 = v2 + v7 + m7
+		v13 = bits.RotateRight64(v13 ^ v2, 32)
+		v8 = v8 + v13
+		v7 = bits.RotateRight64(v7 ^ v8, 24)
+		v2 = v2 + v7 + m1
+		v13 = bits.RotateRight64(v13 ^ v2, 16)
+		v8 = v8 + v13
+		v7 = bits.RotateRight64(v7 ^ v8, 63)
+		v3 = v3 + v4 + m9
+		v14 = bits.RotateRight64(v14 ^ v3, 32)
+		v9 = v9 + v14
+		v4 = bits.RotateRight64(v4 ^ v9, 24)
+		v3 = v3 + v4 + m4
+		v14 = bits.RotateRight64(v14 ^ v3, 16)
+		v9 = v9 + v14
+		v4 = bits.RotateRight64(v4 ^ v9, 63)
+		// Round 3
+		v0 = v0 + v4 + m7
+		v12 = bits.RotateRight64(v12 ^ v0, 32)
+		v8 = v8 + v12
+		v4 = bits.RotateRight64(v4 ^ v8, 24)
+		v0 = v0 + v4 + m9
+		v12 = bits.RotateRight64(v12 ^ v0, 16)
+		v8 = v8 + v12
+		v4 = bits.RotateRight64(v4 ^ v8, 63)
+		v1 = v1 + v5 + m3
+		v13 = bits.RotateRight64(v13 ^ v1, 32)
+		v9 = v9 + v13
+		v5 = bits.RotateRight64(v5 ^ v9, 24)
+		v1 = v1 + v5 + m1
+		v13 = bits.RotateRight64(v13 ^ v1, 16)
+		v9 = v9 + v13
+		v5 = bits.RotateRight64(v5 ^ v9, 63)
+		v2 = v2 + v6 + m13
+		v14 = bits.RotateRight64(v14 ^ v2, 32)
+		v10 = v10 + v14
+		v6 = bits.RotateRight64(v6 ^ v10, 24)
+		v2 = v2 + v6 + m12
+		v14 = bits.RotateRight64(v14 ^ v2, 16)
+		v10 = v10 + v14
+		v6 = bits.RotateRight64(v6 ^ v10, 63)
+		v3 = v3 + v7 + m11
+		v15 = bits.RotateRight64(v15 ^ v3, 32)
+		v11 = v11 + v15
+		v7 = bits.RotateRight64(v7 ^ v11, 24)
+		v3 = v3 + v7 + m14
+		v15 = bits.RotateRight64(v15 ^ v3, 16)
+		v11 = v11 + v15
+		v7 = bits.RotateRight64(v7 ^ v11, 63)
+		v0 = v0 + v5 + m2
+		v15 = bits.RotateRight64(v15 ^ v0, 32)
+		v10 = v10 + v15
+		v5 = bits.RotateRight64(v5 ^ v10, 24)
+		v0 = v0 + v5 + m6
+		v15 = bits.RotateRight64(v15 ^ v0, 16)
+		v10 = v10 + v15
+		v5 = bits.RotateRight64(v5 ^ v10, 63)
+		v1 = v1 + v6 + m5
+		v12 = bits.RotateRight64(v12 ^ v1, 32)
+		v11 = v11 + v12
+		v6 = bits.RotateRight64(v6 ^ v11, 24)
+		v1 = v1 + v6 + m10
+		v12 = bits.RotateRight64(v12 ^ v1, 16)
+		v11 = v11 + v12
+		v6 = bits.RotateRight64(v6 ^ v11, 63)
+		v2 = v2 + v7 + m4
+		v13 = bits.RotateRight64(v13 ^ v2, 32)
+		v8 = v8 + v13
+		v7 = bits.RotateRight64(v7 ^ v8, 24)
+		v2 = v2 + v7 + m0
+		v13 = bits.RotateRight64(v13 ^ v2, 16)
+		v8 = v8 + v13
+		v7 = bits.RotateRight64(v7 ^ v8, 63)
+		v3 = v3 + v4 + m15
+		v14 = bits.RotateRight64(v14 ^ v3, 32)
+		v9 = v9 + v14
+		v4 = bits.RotateRight64(v4 ^ v9, 24)
+		v3 = v3 + v4 + m8
+		v14 = bits.RotateRight64(v14 ^ v3, 16)
+		v9 = v9 + v14
+		v4 = bits.RotateRight64(v4 ^ v9, 63)
+		// Round 4
+		v0 = v0 + v4 + m9
+		v12 = bits.RotateRight64(v12 ^ v0, 32)
+		v8 = v8 + v12
+		v4 = bits.RotateRight64(v4 ^ v8, 24)
+		v0 = v0 + v4 + m0
+		v12 = bits.RotateRight64(v12 ^ v0, 16)
+		v8 = v8 + v12
+		v4 = bits.RotateRight64(v4 ^ v8, 63)
+		v1 = v1 + v5 + m5
+		v13 = bits.RotateRight64(v13 ^ v1, 32)
+		v9 = v9 + v13
+		v5 = bits.RotateRight64(v5 ^ v9, 24)
+		v1 = v1 + v5 + m7
+		v13 = bits.RotateRight64(v13 ^ v1, 16)
+		v9 = v9 + v13
+		v5 = bits.RotateRight64(v5 ^ v9, 63)
+		v2 = v2 + v6 + m2
+		v14 = bits.RotateRight64(v14 ^ v2, 32)
+		v10 = v10 + v14
+		v6 = bits.RotateRight64(v6 ^ v10, 24)
+		v2 = v2 + v6 + m4
+		v14 = bits.RotateRight64(v14 ^ v2, 16)
+		v10 = v10 + v14
+		v6 = bits.RotateRight64(v6 ^ v10, 63)
+		v3 = v3 + v7 + m10
+		v15 = bits.RotateRight64(v15 ^ v3, 32)
+		v11 = v11 + v15
+		v7 = bits.RotateRight64(v7 ^ v11, 24)
+		v3 = v3 + v7 + m15
+		v15 = bits.RotateRight64(v15 ^ v3, 16)
+		v11 = v11 + v15
+		v7 = bits.RotateRight64(v7 ^ v11, 63)
+		v0 = v0 + v5 + m14
+		v15 = bits.RotateRight64(v15 ^ v0, 32)
+		v10 = v10 + v15
+		v5 = bits.RotateRight64(v5 ^ v10, 24)
+		v0 = v0 + v5 + m1
+		v15 = bits.RotateRight64(v15 ^ v0, 16)
+		v10 = v10 + v15
+		v5 = bits.RotateRight64(v5 ^ v10, 63)
+		v1 = v1 + v6 + m11
+		v12 = bits.RotateRight64(v12 ^ v1, 32)
+		v11 = v11 + v12
+		v6 = bits.RotateRight64(v6 ^ v11, 24)
+		v1 = v1 + v6 + m12
+		v12 = bits.RotateRight64(v12 ^ v1, 16)
+		v11 = v11 + v12
+		v6 = bits.RotateRight64(v6 ^ v11, 63)
+		v2 = v2 + v7 + m6
+		v13 = bits.RotateRight64(v13 ^ v2, 32)
+		v8 = v8 + v13
+		v7 = bits.RotateRight64(v7 ^ v8, 24)
+		v2 = v2 + v7 + m8
+		v13 = bits.RotateRight64(v13 ^ v2, 16)
+		v8 = v8 + v13
+		v7 = bits.RotateRight64(v7 ^ v8, 63)
+		v3 = v3 + v4 + m3
+		v14 = bits.RotateRight64(v14 ^ v3, 32)
+		v9 = v9 + v14
+		v4 = bits.RotateRight64(v4 ^ v9, 24)
+		v3 = v3 + v4 + m13
+		v14 = bits.RotateRight64(v14 ^ v3, 16)
+		v9 = v9 + v14
+		v4 = bits.RotateRight64(v4 ^ v9, 63)
+		// Round 5
+		v0 = v0 + v4 + m2
+		v12 = bits.RotateRight64(v12 ^ v0, 32)
+		v8 = v8 + v12
+		v4 = bits.RotateRight64(v4 ^ v8, 24)
+		v0 = v0 + v4 + m12
+		v12 = bits.RotateRight64(v12 ^ v0, 16)
+		v8 = v8 + v12
+		v4 = bits.RotateRight64(v4 ^ v8, 63)
+		v1 = v1 + v5 + m6
+		v13 = bits.RotateRight64(v13 ^ v1, 32)
+		v9 = v9 + v13
+		v5 = bits.RotateRight64(v5 ^ v9, 24)
+		v1 = v1 + v5 + m10
+		v13 = bits.RotateRight64(v13 ^ v1, 16)
+		v9 = v9 + v13
+		v5 = bits.RotateRight64(v5 ^ v9, 63)
+		v2 = v2 + v6 + m0
+		v14 = bits.RotateRight64(v14 ^ v2, 32)
+		v10 = v10 + v14
+		v6 = bits.RotateRight64(v6 ^ v10, 24)
+		v2 = v2 + v6 + m11
+		v14 = bits.RotateRight64(v14 ^ v2, 16)
+		v10 = v10 + v14
+		v6 = bits.RotateRight64(v6 ^ v10, 63)
+		v3 = v3 + v7 + m8
+		v15 = bits.RotateRight64(v15 ^ v3, 32)
+		v11 = v11 + v15
+		v7 = bits.RotateRight64(v7 ^ v11, 24)
+		v3 = v3 + v7 + m3
+		v15 = bits.RotateRight64(v15 ^ v3, 16)
+		v11 = v11 + v15
+		v7 = bits.RotateRight64(v7 ^ v11, 63)
+		v0 = v0 + v5 + m4
+		v15 = bits.RotateRight64(v15 ^ v0, 32)
+		v10 = v10 + v15
+		v5 = bits.RotateRight64(v5 ^ v10, 24)
+		v0 = v0 + v5 + m13
+		v15 = bits.RotateRight64(v15 ^ v0, 16)
+		v10 = v10 + v15
+		v5 = bits.RotateRight64(v5 ^ v10, 63)
+		v1 = v1 + v6 + m7
+		v12 = bits.RotateRight64(v12 ^ v1, 32)
+		v11 = v11 + v12
+		v6 = bits.RotateRight64(v6 ^ v11, 24)
+		v1 = v1 + v6 + m5
+		v12 = bits.RotateRight64(v12 ^ v1, 16)
+		v11 = v11 + v12
+		v6 = bits.RotateRight64(v6 ^ v11, 63)
+		v2 = v2 + v7 + m15
+		v13 = bits.RotateRight64(v13 ^ v2, 32)
+		v8 = v8 + v13
+		v7 = bits.RotateRight64(v7 ^ v8, 24)
+		v2 = v2 + v7 + m14
+		v13 = bits.RotateRight64(v13 ^ v2, 16)
+		v8 = v8 + v13
+		v7 = bits.RotateRight64(v7 ^ v8, 63)
+		v3 = v3 + v4 + m1
+		v14 = bits.RotateRight64(v14 ^ v3, 32)
+		v9 = v9 + v14
+		v4 = bits.RotateRight64(v4 ^ v9, 24)
+		v3 = v3 + v4 + m9
+		v14 = bits.RotateRight64(v14 ^ v3, 16)
+		v9 = v9 + v14
+		v4 = bits.RotateRight64(v4 ^ v9, 63)
+		// Round 6
+		v0 = v0 + v4 + m12
+		v12 = bits.RotateRight64(v12 ^ v0, 32)
+		v8 = v8 + v12
+		v4 = bits.RotateRight64(v4 ^ v8, 24)
+		v0 = v0 + v4 + m5
+		v12 = bits.RotateRight64(v12 ^ v0, 16)
+		v8 = v8 + v12
+		v4 = bits.RotateRight64(v4 ^ v8, 63)
+		v1 = v1 + v5 + m1
+		v13 = bits.RotateRight64(v13 ^ v1, 32)
+		v9 = v9 + v13
+		v5 = bits.RotateRight64(v5 ^ v9, 24)
+		v1 = v1 + v5 + m15
+		v13 = bits.RotateRight64(v13 ^ v1, 16)
+		v9 = v9 + v13
+		v5 = bits.RotateRight64(v5 ^ v9, 63)
+		v2 = v2 + v6 + m14
+		v14 = bits.RotateRight64(v14 ^ v2, 32)
+		v10 = v10 + v14
+		v6 = bits.RotateRight64(v6 ^ v10, 24)
+		v2 = v2 + v6 + m13
+		v14 = bits.RotateRight64(v14 ^ v2, 16)
+		v10 = v10 + v14
+		v6 = bits.RotateRight64(v6 ^ v10, 63)
+		v3 = v3 + v7 + m4
+		v15 = bits.RotateRight64(v15 ^ v3, 32)
+		v11 = v11 + v15
+		v7 = bits.RotateRight64(v7 ^ v11, 24)
+		v3 = v3 + v7 + m10
+		v15 = bits.RotateRight64(v15 ^ v3, 16)
+		v11 = v11 + v15
+		v7 = bits.RotateRight64(v7 ^ v11, 63)
+		v0 = v0 + v5 + m0
+		v15 = bits.RotateRight64(v15 ^ v0, 32)
+		v10 = v10 + v15
+		v5 = bits.RotateRight64(v5 ^ v10, 24)
+		v0 = v0 + v5 + m7
+		v15 = bits.RotateRight64(v15 ^ v0, 16)
+		v10 = v10 + v15
+		v5 = bits.RotateRight64(v5 ^ v10, 63)
+		v1 = v1 + v6 + m6
+		v12 = bits.RotateRight64(v12 ^ v1, 32)
+		v11 = v11 + v12
+		v6 = bits.RotateRight64(v6 ^ v11, 24)
+		v1 = v1 + v6 + m3
+		v12 = bits.RotateRight64(v12 ^ v1, 16)
+		v11 = v11 + v12
+		v6 = bits.RotateRight64(v6 ^ v11, 63)
+		v2 = v2 + v7 + m9
+		v13 = bits.RotateRight64(v13 ^ v2, 32)
+		v8 = v8 + v13
+		v7 = bits.RotateRight64(v7 ^ v8, 24)
+		v2 = v2 + v7 + m2
+		v13 = bits.RotateRight64(v13 ^ v2, 16)
+		v8 = v8 + v13
+		v7 = bits.RotateRight64(v7 ^ v8, 63)
+		v3 = v3 + v4 + m8
+		v14 = bits.RotateRight64(v14 ^ v3, 32)
+		v9 = v9 + v14
+		v4 = bits.RotateRight64(v4 ^ v9, 24)
+		v3 = v3 + v4 + m11
+		v14 = bits.RotateRight64(v14 ^ v3, 16)
+		v9 = v9 + v14
+		v4 = bits.RotateRight64(v4 ^ v9, 63)
+		// Round 7
+		v0 = v0 + v4 + m13
+		v12 = bits.RotateRight64(v12 ^ v0, 32)
+		v8 = v8 + v12
+		v4 = bits.RotateRight64(v4 ^ v8, 24)
+		v0 = v0 + v4 + m11
+		v12 = bits.RotateRight64(v12 ^ v0, 16)
+		v8 = v8 + v12
+		v4 = bits.RotateRight64(v4 ^ v8, 63)
+		v1 = v1 + v5 + m7
+		v13 = bits.RotateRight64(v13 ^ v1, 32)
+		v9 = v9 + v13
+		v5 = bits.RotateRight64(v5 ^ v9, 24)
+		v1 = v1 + v5 + m14
+		v13 = bits.RotateRight64(v13 ^ v1, 16)
+		v9 = v9 + v13
+		v5 = bits.RotateRight64(v5 ^ v9, 63)
+		v2 = v2 + v6 + m12
+		v14 = bits.RotateRight64(v14 ^ v2, 32)
+		v10 = v10 + v14
+		v6 = bits.RotateRight64(v6 ^ v10, 24)
+		v2 = v2 + v6 + m1
+		v14 = bits.RotateRight64(v14 ^ v2, 16)
+		v10 = v10 + v14
+		v6 = bits.RotateRight64(v6 ^ v10, 63)
+		v3 = v3 + v7 + m3
+		v15 = bits.RotateRight64(v15 ^ v3, 32)
+		v11 = v11 + v15
+		v7 = bits.RotateRight64(v7 ^ v11, 24)
+		v3 = v3 + v7 + m9
+		v15 = bits.RotateRight64(v15 ^ v3, 16)
+		v11 = v11 + v15
+		v7 = bits.RotateRight64(v7 ^ v11, 63)
+		v0 = v0 + v5 + m5
+		v15 = bits.RotateRight64(v15 ^ v0, 32)
+		v10 = v10 + v15
+		v5 = bits.RotateRight64(v5 ^ v10, 24)
+		v0 = v0 + v5 + m0
+		v15 = bits.RotateRight64(v15 ^ v0, 16)
+		v10 = v10 + v15
+		v5 = bits.RotateRight64(v5 ^ v10, 63)
+		v1 = v1 + v6 + m15
+		v12 = bits.RotateRight64(v12 ^ v1, 32)
+		v11 = v11 + v12
+		v6 = bits.RotateRight64(v6 ^ v11, 24)
+		v1 = v1 + v6 + m4
+		v12 = bits.RotateRight64(v12 ^ v1, 16)
+		v11 = v11 + v12
+		v6 = bits.RotateRight64(v6 ^ v11, 63)
+		v2 = v2 + v7 + m8
+		v13 = bits.RotateRight64(v13 ^ v2, 32)
+		v8 = v8 + v13
+		v7 = bits.RotateRight64(v7 ^ v8, 24)
+		v2 = v2 + v7 + m6
+		v13 = bits.RotateRight64(v13 ^ v2, 16)
+		v8 = v8 + v13
+		v7 = bits.RotateRight64(v7 ^ v8, 63)
+		v3 = v3 + v4 + m2
+		v14 = bits.RotateRight64(v14 ^ v3, 32)
+		v9 = v9 + v14
+		v4 = bits.RotateRight64(v4 ^ v9, 24)
+		v3 = v3 + v4 + m10
+		v14 = bits.RotateRight64(v14 ^ v3, 16)
+		v9 = v9 + v14
+		v4 = bits.RotateRight64(v4 ^ v9, 63)
+		// Round 8
+		v0 = v0 + v4 + m6
+		v12 = bits.RotateRight64(v12 ^ v0, 32)
+		v8 = v8 + v12
+		v4 = bits.RotateRight64(v4 ^ v8, 24)
+		v0 = v0 + v4 + m15
+		v12 = bits.RotateRight64(v12 ^ v0, 16)
+		v8 = v8 + v12
+		v4 = bits.RotateRight64(v4 ^ v8, 63)
+		v1 = v1 + v5 + m14
+		v13 = bits.RotateRight64(v13 ^ v1, 32)
+		v9 = v9 + v13
+		v5 = bits.RotateRight64(v5 ^ v9, 24)
+		v1 = v1 + v5 + m9
+		v13 = bits.RotateRight64(v13 ^ v1, 16)
+		v9 = v9 + v13
+		v5 = bits.RotateRight64(v5 ^ v9, 63)
+		v2 = v2 + v6 + m11
+		v14 = bits.RotateRight64(v14 ^ v2, 32)
+		v10 = v10 + v14
+		v6 = bits.RotateRight64(v6 ^ v10, 24)
+		v2 = v2 + v6 + m3
+		v14 = bits.RotateRight64(v14 ^ v2, 16)
+		v10 = v10 + v14
+		v6 = bits.RotateRight64(v6 ^ v10, 63)
+		v3 = v3 + v7 + m0
+		v15 = bits.RotateRight64(v15 ^ v3, 32)
+		v11 = v11 + v15
+		v7 = bits.RotateRight64(v7 ^ v11, 24)
+		v3 = v3 + v7 + m8
+		v15 = bits.RotateRight64(v15 ^ v3, 16)
+		v11 = v11 + v15
+		v7 = bits.RotateRight64(v7 ^ v11, 63)
+		v0 = v0 + v5 + m12
+		v15 = bits.RotateRight64(v15 ^ v0, 32)
+		v10 = v10 + v15
+		v5 = bits.RotateRight64(v5 ^ v10, 24)
+		v0 = v0 + v5 + m2
+		v15 = bits.RotateRight64(v15 ^ v0, 16)
+		v10 = v10 + v15
+		v5 = bits.RotateRight64(v5 ^ v10, 63)
+		v1 = v1 + v6 + m13
+		v12 = bits.RotateRight64(v12 ^ v1, 32)
+		v11 = v11 + v12
+		v6 = bits.RotateRight64(v6 ^ v11, 24)
+		v1 = v1 + v6 + m7
+		v12 = bits.RotateRight64(v12 ^ v1, 16)
+		v11 = v11 + v12
+		v6 = bits.RotateRight64(v6 ^ v11, 63)
+		v2 = v2 + v7 + m1
+		v13 = bits.RotateRight64(v13 ^ v2, 32)
+		v8 = v8 + v13
+		v7 = bits.RotateRight64(v7 ^ v8, 24)
+		v2 = v2 + v7 + m4
+		v13 = bits.RotateRight64(v13 ^ v2, 16)
+		v8 = v8 + v13
+		v7 = bits.RotateRight64(v7 ^ v8, 63)
+		v3 = v3 + v4 + m10
+		v14 = bits.RotateRight64(v14 ^ v3, 32)
+		v9 = v9 + v14
+		v4 = bits.RotateRight64(v4 ^ v9, 24)
+		v3 = v3 + v4 + m5
+		v14 = bits.RotateRight64(v14 ^ v3, 16)
+		v9 = v9 + v14
+		v4 = bits.RotateRight64(v4 ^ v9, 63)
+		// Round 9
+		v0 = v0 + v4 + m10
+		v12 = bits.RotateRight64(v12 ^ v0, 32)
+		v8 = v8 + v12
+		v4 = bits.RotateRight64(v4 ^ v8, 24)
+		v0 = v0 + v4 + m2
+		v12 = bits.RotateRight64(v12 ^ v0, 16)
+		v8 = v8 + v12
+		v4 = bits.RotateRight64(v4 ^ v8, 63)
+		v1 = v1 + v5 + m8
+		v13 = bits.RotateRight64(v13 ^ v1, 32)
+		v9 = v9 + v13
+		v5 = bits.RotateRight64(v5 ^ v9, 24)
+		v1 = v1 + v5 + m4
+		v13 = bits.RotateRight64(v13 ^ v1, 16)
+		v9 = v9 + v13
+		v5 = bits.RotateRight64(v5 ^ v9, 63)
+		v2 = v2 + v6 + m7
+		v14 = bits.RotateRight64(v14 ^ v2, 32)
+		v10 = v10 + v14
+		v6 = bits.RotateRight64(v6 ^ v10, 24)
+		v2 = v2 + v6 + m6
+		v14 = bits.RotateRight64(v14 ^ v2, 16)
+		v10 = v10 + v14
+		v6 = bits.RotateRight64(v6 ^ v10, 63)
+		v3 = v3 + v7 + m1
+		v15 = bits.RotateRight64(v15 ^ v3, 32)
+		v11 = v11 + v15
+		v7 = bits.RotateRight64(v7 ^ v11, 24)
+		v3 = v3 + v7 + m5
+		v15 = bits.RotateRight64(v15 ^ v3, 16)
+		v11 = v11 + v15
+		v7 = bits.RotateRight64(v7 ^ v11, 63)
+		v0 = v0 + v5 + m15
+		v15 = bits.RotateRight64(v15 ^ v0, 32)
+		v10 = v10 + v15
+		v5 = bits.RotateRight64(v5 ^ v10, 24)
+		v0 = v0 + v5 + m11
+		v15 = bits.RotateRight64(v15 ^ v0, 16)
+		v10 = v10 + v15
+		v5 = bits.RotateRight64(v5 ^ v10, 63)
+		v1 = v1 + v6 + m9
+		v12 = bits.RotateRight64(v12 ^ v1, 32)
+		v11 = v11 + v12
+		v6 = bits.RotateRight64(v6 ^ v11, 24)
+		v1 = v1 + v6 + m14
+		v12 = bits.RotateRight64(v12 ^ v1, 16)
+		v11 = v11 + v12
+		v6 = bits.RotateRight64(v6 ^ v11, 63)
+		v2 = v2 + v7 + m3
+		v13 = bits.RotateRight64(v13 ^ v2, 32)
+		v8 = v8 + v13
+		v7 = bits.RotateRight64(v7 ^ v8, 24)
+		v2 = v2 + v7 + m12
+		v13 = bits.RotateRight64(v13 ^ v2, 16)
+		v8 = v8 + v13
+		v7 = bits.RotateRight64(v7 ^ v8, 63)
+		v3 = v3 + v4 + m13
+		v14 = bits.RotateRight64(v14 ^ v3, 32)
+		v9 = v9 + v14
+		v4 = bits.RotateRight64(v4 ^ v9, 24)
+		v3 = v3 + v4 + m0
+		v14 = bits.RotateRight64(v14 ^ v3, 16)
+		v9 = v9 + v14
+		v4 = bits.RotateRight64(v4 ^ v9, 63)
+		// Round 10
+		v0 = v0 + v4 + m0
+		v12 = bits.RotateRight64(v12 ^ v0, 32)
+		v8 = v8 + v12
+		v4 = bits.RotateRight64(v4 ^ v8, 24)
+		v0 = v0 + v4 + m1
+		v12 = bits.RotateRight64(v12 ^ v0, 16)
+		v8 = v8 + v12
+		v4 = bits.RotateRight64(v4 ^ v8, 63)
+		v1 = v1 + v5 + m2
+		v13 = bits.RotateRight64(v13 ^ v1, 32)
+		v9 = v9 + v13
+		v5 = bits.RotateRight64(v5 ^ v9, 24)
+		v1 = v1 + v5 + m3
+		v13 = bits.RotateRight64(v13 ^ v1, 16)
+		v9 = v9 + v13
+		v5 = bits.RotateRight64(v5 ^ v9, 63)
+		v2 = v2 + v6 + m4
+		v14 = bits.RotateRight64(v14 ^ v2, 32)
+		v10 = v10 + v14
+		v6 = bits.RotateRight64(v6 ^ v10, 24)
+		v2 = v2 + v6 + m5
+		v14 = bits.RotateRight64(v14 ^ v2, 16)
+		v10 = v10 + v14
+		v6 = bits.RotateRight64(v6 ^ v10, 63)
+		v3 = v3 + v7 + m6
+		v15 = bits.RotateRight64(v15 ^ v3, 32)
+		v11 = v11 + v15
+		v7 = bits.RotateRight64(v7 ^ v11, 24)
+		v3 = v3 + v7 + m7
+		v15 = bits.RotateRight64(v15 ^ v3, 16)
+		v11 = v11 + v15
+		v7 = bits.RotateRight64(v7 ^ v11, 63)
+		v0 = v0 + v5 + m8
+		v15 = bits.RotateRight64(v15 ^ v0, 32)
+		v10 = v10 + v15
+		v5 = bits.RotateRight64(v5 ^ v10, 24)
+		v0 = v0 + v5 + m9
+		v15 = bits.RotateRight64(v15 ^ v0, 16)
+		v10 = v10 + v15
+		v5 = bits.RotateRight64(v5 ^ v10, 63)
+		v1 = v1 + v6 + m10
+		v12 = bits.RotateRight64(v12 ^ v1, 32)
+		v11 = v11 + v12
+		v6 = bits.RotateRight64(v6 ^ v11, 24)
+		v1 = v1 + v6 + m11
+		v12 = bits.RotateRight64(v12 ^ v1, 16)
+		v11 = v11 + v12
+		v6 = bits.RotateRight64(v6 ^ v11, 63)
+		v2 = v2 + v7 + m12
+		v13 = bits.RotateRight64(v13 ^ v2, 32)
+		v8 = v8 + v13
+		v7 = bits.RotateRight64(v7 ^ v8, 24)
+		v2 = v2 + v7 + m13
+		v13 = bits.RotateRight64(v13 ^ v2, 16)
+		v8 = v8 + v13
+		v7 = bits.RotateRight64(v7 ^ v8, 63)
+		v3 = v3 + v4 + m14
+		v14 = bits.RotateRight64(v14 ^ v3, 32)
+		v9 = v9 + v14
+		v4 = bits.RotateRight64(v4 ^ v9, 24)
+		v3 = v3 + v4 + m15
+		v14 = bits.RotateRight64(v14 ^ v3, 16)
+		v9 = v9 + v14
+		v4 = bits.RotateRight64(v4 ^ v9, 63)
+		// Round 11
+		v0 = v0 + v4 + m14
+		v12 = bits.RotateRight64(v12 ^ v0, 32)
+		v8 = v8 + v12
+		v4 = bits.RotateRight64(v4 ^ v8, 24)
+		v0 = v0 + v4 + m10
+		v12 = bits.RotateRight64(v12 ^ v0, 16)
+		v8 = v8 + v12
+		v4 = bits.RotateRight64(v4 ^ v8, 63)
+		v1 = v1 + v5 + m4
+		v13 = bits.RotateRight64(v13 ^ v1, 32)
+		v9 = v9 + v13
+		v5 = bits.RotateRight64(v5 ^ v9, 24)
+		v1 = v1 + v5 + m8
+		v13 = bits.RotateRight64(v13 ^ v1, 16)
+		v9 = v9 + v13
+		v5 = bits.RotateRight64(v5 ^ v9, 63)
+		v2 = v2 + v6 + m9
+		v14 = bits.RotateRight64(v14 ^ v2, 32)
+		v10 = v10 + v14
+		v6 = bits.RotateRight64(v6 ^ v10, 24)
+		v2 = v2 + v6 + m15
+		v14 = bits.RotateRight64(v14 ^ v2, 16)
+		v10 = v10 + v14
+		v6 = bits.RotateRight64(v6 ^ v10, 63)
+		v3 = v3 + v7 + m13
+		v15 = bits.RotateRight64(v15 ^ v3, 32)
+		v11 = v11 + v15
+		v7 = bits.RotateRight64(v7 ^ v11, 24)
+		v3 = v3 + v7 + m6
+		v15 = bits.RotateRight64(v15 ^ v3, 16)
+		v11 = v11 + v15
+		v7 = bits.RotateRight64(v7 ^ v11, 63)
+		v0 = v0 + v5 + m1
+		v15 = bits.RotateRight64(v15 ^ v0, 32)
+		v10 = v10 + v15
+		v5 = bits.RotateRight64(v5 ^ v10, 24)
+		v0 = v0 + v5 + m12
+		v15 = bits.RotateRight64(v15 ^ v0, 16)
+		v10 = v10 + v15
+		v5 = bits.RotateRight64(v5 ^ v10, 63)
+		v1 = v1 + v6 + m0
+		v12 = bits.RotateRight64(v12 ^ v1, 32)
+		v11 = v11 + v12
+		v6 = bits.RotateRight64(v6 ^ v11, 24)
+		v1 = v1 + v6 + m2
+		v12 = bits.RotateRight64(v12 ^ v1, 16)
+		v11 = v11 + v12
+		v6 = bits.RotateRight64(v6 ^ v11, 63)
+		v2 = v2 + v7 + m11
+		v13 = bits.RotateRight64(v13 ^ v2, 32)
+		v8 = v8 + v13
+		v7 = bits.RotateRight64(v7 ^ v8, 24)
+		v2 = v2 + v7 + m7
+		v13 = bits.RotateRight64(v13 ^ v2, 16)
+		v8 = v8 + v13
+		v7 = bits.RotateRight64(v7 ^ v8, 63)
+		v3 = v3 + v4 + m5
+		v14 = bits.RotateRight64(v14 ^ v3, 32)
+		v9 = v9 + v14
+		v4 = bits.RotateRight64(v4 ^ v9, 24)
+		v3 = v3 + v4 + m3
+		v14 = bits.RotateRight64(v14 ^ v3, 16)
+		v9 = v9 + v14
+		v4 = bits.RotateRight64(v4 ^ v9, 63)
 
-		i = 0
-		for i < 8 {
-			self.h[i] = self.h[i] ^ v[i] ^ v[i + 8]
-			i += 1
-		}
+		self.h[0] = self.h[0] ^ v0 ^ v8
+		self.h[1] = self.h[1] ^ v1 ^ v9
+		self.h[2] = self.h[2] ^ v2 ^ v10
+		self.h[3] = self.h[3] ^ v3 ^ v11
+		self.h[4] = self.h[4] ^ v4 ^ v12
+		self.h[5] = self.h[5] ^ v5 ^ v13
+		self.h[6] = self.h[6] ^ v6 ^ v14
+		self.h[7] = self.h[7] ^ v7 ^ v15
 	}
 
 	/// Feeds a single byte into the hasher.
@@ -233,23 +1009,23 @@ def Blake2bHasher {
 	/// Feeds a 32-bit unsigned integer in little-endian byte order.
 	@NoGC
 	pub fun UpdateU32LE(var self, val: U32) {
-		self.UpdateByte((val & 0xFF as U32) as U8)
-		self.UpdateByte((val >> 8 as U32 & 0xFF as U32) as U8)
-		self.UpdateByte((val >> 16 as U32 & 0xFF as U32) as U8)
-		self.UpdateByte((val >> 24 as U32 & 0xFF as U32) as U8)
+		self.UpdateByte((val & (0xFF as U32)) as U8)
+		self.UpdateByte(((val >> (8 as U32)) & (0xFF as U32)) as U8)
+		self.UpdateByte(((val >> (16 as U32)) & (0xFF as U32)) as U8)
+		self.UpdateByte(((val >> (24 as U32)) & (0xFF as U32)) as U8)
 	}
 
 	/// Feeds a 64-bit unsigned integer in little-endian byte order.
 	@NoGC
 	pub fun UpdateU64LE(var self, val: U64) {
-		self.UpdateByte((val & 0xFF as U64) as U8)
-		self.UpdateByte((val >> 8 as U64 & 0xFF as U64) as U8)
-		self.UpdateByte((val >> 16 as U64 & 0xFF as U64) as U8)
-		self.UpdateByte((val >> 24 as U64 & 0xFF as U64) as U8)
-		self.UpdateByte((val >> 32 as U64 & 0xFF as U64) as U8)
-		self.UpdateByte((val >> 40 as U64 & 0xFF as U64) as U8)
-		self.UpdateByte((val >> 48 as U64 & 0xFF as U64) as U8)
-		self.UpdateByte((val >> 56 as U64 & 0xFF as U64) as U8)
+		self.UpdateByte((val & (0xFF as U64)) as U8)
+		self.UpdateByte(((val >> (8 as U64)) & (0xFF as U64)) as U8)
+		self.UpdateByte(((val >> (16 as U64)) & (0xFF as U64)) as U8)
+		self.UpdateByte(((val >> (24 as U64)) & (0xFF as U64)) as U8)
+		self.UpdateByte(((val >> (32 as U64)) & (0xFF as U64)) as U8)
+		self.UpdateByte(((val >> (40 as U64)) & (0xFF as U64)) as U8)
+		self.UpdateByte(((val >> (48 as U64)) & (0xFF as U64)) as U8)
+		self.UpdateByte(((val >> (56 as U64)) & (0xFF as U64)) as U8)
 	}
 
 	@NoGC
@@ -266,7 +1042,7 @@ def Blake2bHasher {
 		for b < self.outLen {
 			let word = self.h[b / 8]
 			let shift = (b % 8 * 8) as U64
-			out[b] = (word >> shift & 0xFF as U64) as U8
+			out[b] = ((word >> shift) & (0xFF as U64)) as U8
 			b += 1
 		}
 	}

@@ -5,19 +5,23 @@ const BASE64_ALPHABET: Slice[U8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq
 
 /// Compares two byte lists in constant time (when lengths match) to prevent timing side-channels.
 pub fun ConstantTimeEqual(a: List[U8], b: List[U8]) -> Bool {
-	if a.Len() != b.Len() { return false }
+	if a.Len() != b.Len() {
+		return false
+	}
 	ConstantTimeEqualSlices(a.AsSlice(), b.AsSlice())
 }
 
 /// Compares two byte slices in constant time (when lengths match) to prevent timing side-channels.
 @NoGC
 pub fun ConstantTimeEqualSlices(a: Slice[U8], b: Slice[U8]) -> Bool {
-	if a.Len() != b.Len() { return false }
+	if a.Len() != b.Len() {
+		return false
+	}
 	var diff: U8 = 0 as U8
 	var i: I64 = 0
 	let n = a.Len()
 	for i < n {
-		diff = diff | a[i] ^ b[i]
+		diff = diff | (a[i] ^ b[i])
 		i += 1
 	}
 	diff == 0 as U8
@@ -33,11 +37,11 @@ fun Base64NoPadAppend(var sb: StringBuilder, data: List[U8]) {
 		let has2 = i + 2 < n
 		let b1 = if has1 { data[i + 1] as I64 } else { 0 }
 		let b2 = if has2 { data[i + 2] as I64 } else { 0 }
-		let trip = b0 << 16 | b1 << 8 | b2
-		sb.AppendByte(BASE64_ALPHABET[trip >> 18 & 63])
-		sb.AppendByte(BASE64_ALPHABET[trip >> 12 & 63])
+		let trip = (b0 << 16) | (b1 << 8) | b2
+		sb.AppendByte(BASE64_ALPHABET[(trip >> 18) & 63])
+		sb.AppendByte(BASE64_ALPHABET[(trip >> 12) & 63])
 		if has1 {
-			sb.AppendByte(BASE64_ALPHABET[trip >> 6 & 63])
+			sb.AppendByte(BASE64_ALPHABET[(trip >> 6) & 63])
 		}
 		if has2 {
 			sb.AppendByte(BASE64_ALPHABET[trip & 63])
@@ -55,11 +59,21 @@ fun Base64NoPadEncode(data: List[U8]) -> String {
 @NoGC
 @Inline
 fun Base64StdVal(b: U8) -> I64 {
-	if b >= b'A' && b <= b'Z' { return (b - b'A') as I64 }
-	if b >= b'a' && b <= b'z' { return (b - b'a') as I64 + 26 }
-	if b >= b'0' && b <= b'9' { return (b - b'0') as I64 + 52 }
-	if b == b'+' { return 62 }
-	if b == b'/' { return 63 }
+	if b >= b'A' && b <= b'Z' {
+		return (b - b'A') as I64
+	}
+	if b >= b'a' && b <= b'z' {
+		return (b - b'a') as I64 + 26
+	}
+	if b >= b'0' && b <= b'9' {
+		return (b - b'0') as I64 + 52
+	}
+	if b == b'+' {
+		return 62
+	}
+	if b == b'/' {
+		return 63
+	}
 	-1
 }
 
@@ -67,7 +81,9 @@ fun Base64StdVal(b: U8) -> I64 {
 fun Base64NoPadDecode(s: String) -> List[U8] ! Argon2Error {
 	let n = s.Len()
 	let rem = n % 4
-	if rem == 1 { return .Err(.InvalidPhc("phc: invalid base64 length")) }
+	if rem == 1 {
+		return .Err(.InvalidPhc("phc: invalid base64 length"))
+	}
 	let out = List[U8].WithCapacity(n / 4 * 3 + 2)
 	var i: I64 = 0
 	let fullEnd = n - rem
@@ -79,9 +95,9 @@ fun Base64NoPadDecode(s: String) -> List[U8] ! Argon2Error {
 		if v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0 {
 			return .Err(.InvalidPhc("phc: invalid base64 character"))
 		}
-		let trip = v0 << 18 | v1 << 12 | v2 << 6 | v3
-		out.Push((trip >> 16 & 255) as U8)
-		out.Push((trip >> 8 & 255) as U8)
+		let trip = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3
+		out.Push(((trip >> 16) & 255) as U8)
+		out.Push(((trip >> 8) & 255) as U8)
 		out.Push((trip & 255) as U8)
 		i += 4
 	}
@@ -91,10 +107,10 @@ fun Base64NoPadDecode(s: String) -> List[U8] ! Argon2Error {
 		if v0 < 0 || v1 < 0 {
 			return .Err(.InvalidPhc("phc: invalid base64 character"))
 		}
-		if v1 & 15 != 0 {
+		if (v1 & 15) != 0 {
 			return .Err(.InvalidPhc("phc: non-canonical base64 trailing bits"))
 		}
-		let val = v0 << 2 | v1 >> 4
+		let val = (v0 << 2) | (v1 >> 4)
 		out.Push((val & 255) as U8)
 	} else if rem == 3 {
 		let v0 = Base64StdVal(s.ByteAt(i))
@@ -103,11 +119,11 @@ fun Base64NoPadDecode(s: String) -> List[U8] ! Argon2Error {
 		if v0 < 0 || v1 < 0 || v2 < 0 {
 			return .Err(.InvalidPhc("phc: invalid base64 character"))
 		}
-		if v2 & 3 != 0 {
+		if (v2 & 3) != 0 {
 			return .Err(.InvalidPhc("phc: non-canonical base64 trailing bits"))
 		}
-		let val = v0 << 10 | v1 << 4 | v2 >> 2
-		out.Push((val >> 8 & 255) as U8)
+		let val = (v0 << 10) | (v1 << 4) | (v2 >> 2)
+		out.Push(((val >> 8) & 255) as U8)
 		out.Push((val & 255) as U8)
 	}
 	.Ok(out)

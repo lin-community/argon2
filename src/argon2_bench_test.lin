@@ -23,10 +23,10 @@ fun BenchPatternBytes(n: I64) -> List[U8] {
 fun BenchBlake2b1KB(b: ^testing.Bench) {
 	let data = BenchPatternBytes(1024)
 	b.SetBytes(1024)
-	b.Iter(() => {
+	b.Iter { =>
 		let out = BenchMustBytes(Blake2b(data, 32))
 		b.Keep(out)
-	})
+	}
 }
 
 @Bench
@@ -34,7 +34,7 @@ fun BenchBlake2bHasher1KB(b: ^testing.Bench) {
 	let data = BenchPatternBytes(1024)
 	let chunk = data[0..64]
 	b.SetBytes(1024)
-	b.Iter(() => {
+	b.Iter { =>
 		var h = match Blake2bHasher.New(32) {
 			.Ok(v) => v
 			.Err(_) => {
@@ -48,16 +48,16 @@ fun BenchBlake2bHasher1KB(b: ^testing.Bench) {
 			off += 64
 		}
 		b.Keep(h.Finalize())
-	})
+	}
 }
 
 @Bench
 fun BenchBlake2bLong1024(b: ^testing.Bench) {
 	let data = BenchPatternBytes(72)
-	b.Iter(() => {
+	b.Iter { =>
 		let out = BenchMustBytes(Blake2bLong(data, 1024))
 		b.Keep(out)
-	})
+	}
 }
 
 @Bench
@@ -66,10 +66,10 @@ fun BenchArgon2id1024(b: ^testing.Bench) {
 	let salt = StringToBytes("0123456789abcdef")
 	let params = Params.New(.Argon2id, 1024 as U32, 1 as U32, 1 as U32, 32 as U32)
 	b.SetBytes(1024 * 1024)
-	b.Iter(() => {
+	b.Iter { =>
 		let out = BenchMustBytes(HashRaw(pw, salt, params))
 		b.Keep(out)
-	})
+	}
 }
 
 @Bench
@@ -78,10 +78,10 @@ fun BenchArgon2i1024(b: ^testing.Bench) {
 	let salt = StringToBytes("0123456789abcdef")
 	let params = Params.New(.Argon2i, 1024 as U32, 1 as U32, 1 as U32, 32 as U32)
 	b.SetBytes(1024 * 1024)
-	b.Iter(() => {
+	b.Iter { =>
 		let out = BenchMustBytes(HashRaw(pw, salt, params))
 		b.Keep(out)
-	})
+	}
 }
 
 @Bench
@@ -90,8 +90,8 @@ fun BenchArgon2idMultiLane(b: ^testing.Bench) {
 	let salt = StringToBytes("0123456789abcdef")
 	let params = Params.New(.Argon2id, 1024 as U32, 1 as U32, 2 as U32, 32 as U32)
 	b.SetBytes(1024 * 1024)
-	b.Iter(() => {
+	b.Iter { =>
 		let out = BenchMustBytes(HashRaw(pw, salt, params))
 		b.Keep(out)
-	})
+	}
 }
