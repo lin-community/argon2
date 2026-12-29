@@ -1,0 +1,56 @@
+@file:When(BuildTarget.IS_TEST && BuildTarget.OS != .Wasi && BuildTarget.ARCH != .Js)
+
+import std.testing
+
+@Test
+fun TestConcurrentHashAndVerifyRace(t: ^testing.Test) {
+	let params = Params.New(.Argon2id, 64u32, 2u32, 2u32, 32u32)
+	let expectedPhc = "$argon2id$v=19$m=256,t=2,p=1$c29tZXNhbHQ$nf65EOgLrQMR/uIPnA4rEsF5h7TKyQwu9U1bMCHGi/4"
+	let expectedTag = t.AssertOk(HashRaw(StringToBytes("race-password"), StringToBytes("0123456789abcdef"), params))
+
+	let tasks = List[Task[I64]].WithCapacity(4)
+	var worker: I64 = 0
+	for worker < 4 {
+		tasks.Push(spawn {
+			var okCount: I64 = 0
+			var iter: I64 = 0
+			for iter < 4 {
+				let tag: Array[U8, 32] = Array.Zero()
+				match HashRawInto(b"race-password", b"0123456789abcdef", params, tag.AsSlice()) {
+					.Ok(_) => {
+						if ConstantTimeEqualSlices(tag.AsSlice(), expectedTag.AsSlice()) {
+							okCount += 1
+						}
+					}
+					.Err(_) => {}
+				}
+				match VerifyPassword("password", expectedPhc) {
+					.Ok(ok) => {
+						if ok {
+							okCount += 1
+						}
+					}
+					.Err(_) => {}
+				}
+				let bOut: Array[U8, 32] = Array.Zero()
+				match Blake2bInto(b"concurrent-blake2b-payload", bOut.AsSlice()) {
+					.Ok(_) => {
+						if bOut[0] != 0u8 || bOut[1] != 0u8 {
+							okCount += 1
+						}
+					}
+					.Err(_) => {}
+				}
+				iter += 1
+			}
+			okCount
+		})
+		worker += 1
+	}
+
+	var i: I64 = 0
+	for i < tasks.Len() {
+		t.Equal(tasks[i].Join(), 12)
+		i += 1
+	}
+}

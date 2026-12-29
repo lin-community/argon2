@@ -1,6 +1,7 @@
 //! Pure-Lin RFC 7693 BLAKE2b (1..64 byte output, keyed & unkeyed) and RFC 9106 H' variable-length hash.
 
 import core.mem
+import std.crypto
 
 const BLAKE2B_IV0: U64 = 0x6a09e667f3bcc908u64
 const BLAKE2B_IV1: U64 = 0xbb67ae8584caa73bu64
@@ -10,12 +11,6 @@ const BLAKE2B_IV4: U64 = 0x510e527fade682d1u64
 const BLAKE2B_IV5: U64 = 0x9b05688c2b3e6c1fu64
 const BLAKE2B_IV6: U64 = 0x1f83d9abfb41bd6bu64
 const BLAKE2B_IV7: U64 = 0x5be0cd19137e2179u64
-
-@NoGC
-@Inline
-fun Rotr64(x: U64, n: U64) -> U64 {
-	(x >> n) | (x << (64u64 - n))
-}
 
 @When(BuildTarget.ARCH == .X86_64 || BuildTarget.ARCH == .AArch64) {
 	@NoGC
@@ -33,6 +28,15 @@ fun Rotr64(x: U64, n: U64) -> U64 {
 		// SAFETY: Caller guarantees `dst + off .. dst + off + 8` is in-bounds and writable.
 		unsafe {
 			mem.WriteUnaligned[U64]((dst + off) as *U64, v)
+		}
+	}
+
+	@NoGC
+	@Inline
+	unsafe fun LoadBlock16WordsLE(p: *U8, mp: *U64) {
+		// SAFETY: Caller guarantees `p[0..128]` is readable and `mp[0..16]` is writable on little-endian arch.
+		unsafe {
+			mem.Copy(mp as *U8, p, 128)
 		}
 	}
 }
@@ -65,839 +69,268 @@ fun Rotr64(x: U64, n: U64) -> U64 {
 			dst[off + 7] = ((v >> 56u64) & 0xFFu64) as U8
 		}
 	}
+
+	@NoGC
+	@Inline
+	unsafe fun LoadBlock16WordsLE(p: *U8, mp: *U64) {
+		// SAFETY: Caller guarantees `p[0..128]` is readable and `mp[0..16]` is writable.
+		unsafe {
+			var i: I64 = 0
+			for i < 16 {
+				mp[i] = LoadU64LEPtr(p, i << 3)
+				i += 1
+			}
+		}
+	}
+}
+
+/// Single BLAKE2b round keeping only 4 live 64-bit state variables `(a, b, c, d)` in GPRs
+/// per quarter-round (zero register spills, inline rotations, L1d forwarding on `v[0..16]`).
+///
+/// SAFETY: Caller guarantees `v[0..16]` is readable/writable, `m[0..16]` is readable, and `s0..s15` are in `0..15`.
+@NoGC
+unsafe fun Blake2bRound4Var(
+	v: *U64,
+	m: *U64,
+	s0: I64,
+	s1: I64,
+	s2: I64,
+	s3: I64,
+	s4: I64,
+	s5: I64,
+	s6: I64,
+	s7: I64,
+	s8: I64,
+	s9: I64,
+	s10: I64,
+	s11: I64,
+	s12: I64,
+	s13: I64,
+	s14: I64,
+	s15: I64,
+) {
+	// SAFETY: `v[0..16]` and `m[0..16]` validity and `0..15` indices guaranteed by caller.
+	unsafe {
+		var a = v[0]
+		var b = v[4]
+		var c = v[8]
+		var d = v[12]
+		a = a + b + m[s0]
+		d ^= a
+		d = (d >> 32u64) | (d << 32u64)
+		c += d
+		b ^= c
+		b = (b >> 24u64) | (b << 40u64)
+		a = a + b + m[s1]
+		d ^= a
+		d = (d >> 16u64) | (d << 48u64)
+		c += d
+		b ^= c
+		b = (b >> 63u64) | (b << 1u64)
+		v[0] = a
+		v[4] = b
+		v[8] = c
+		v[12] = d
+
+		a = v[1]
+		b = v[5]
+		c = v[9]
+		d = v[13]
+		a = a + b + m[s2]
+		d ^= a
+		d = (d >> 32u64) | (d << 32u64)
+		c += d
+		b ^= c
+		b = (b >> 24u64) | (b << 40u64)
+		a = a + b + m[s3]
+		d ^= a
+		d = (d >> 16u64) | (d << 48u64)
+		c += d
+		b ^= c
+		b = (b >> 63u64) | (b << 1u64)
+		v[1] = a
+		v[5] = b
+		v[9] = c
+		v[13] = d
+
+		a = v[2]
+		b = v[6]
+		c = v[10]
+		d = v[14]
+		a = a + b + m[s4]
+		d ^= a
+		d = (d >> 32u64) | (d << 32u64)
+		c += d
+		b ^= c
+		b = (b >> 24u64) | (b << 40u64)
+		a = a + b + m[s5]
+		d ^= a
+		d = (d >> 16u64) | (d << 48u64)
+		c += d
+		b ^= c
+		b = (b >> 63u64) | (b << 1u64)
+		v[2] = a
+		v[6] = b
+		v[10] = c
+		v[14] = d
+
+		a = v[3]
+		b = v[7]
+		c = v[11]
+		d = v[15]
+		a = a + b + m[s6]
+		d ^= a
+		d = (d >> 32u64) | (d << 32u64)
+		c += d
+		b ^= c
+		b = (b >> 24u64) | (b << 40u64)
+		a = a + b + m[s7]
+		d ^= a
+		d = (d >> 16u64) | (d << 48u64)
+		c += d
+		b ^= c
+		b = (b >> 63u64) | (b << 1u64)
+		v[3] = a
+		v[7] = b
+		v[11] = c
+		v[15] = d
+
+		a = v[0]
+		b = v[5]
+		c = v[10]
+		d = v[15]
+		a = a + b + m[s8]
+		d ^= a
+		d = (d >> 32u64) | (d << 32u64)
+		c += d
+		b ^= c
+		b = (b >> 24u64) | (b << 40u64)
+		a = a + b + m[s9]
+		d ^= a
+		d = (d >> 16u64) | (d << 48u64)
+		c += d
+		b ^= c
+		b = (b >> 63u64) | (b << 1u64)
+		v[0] = a
+		v[5] = b
+		v[10] = c
+		v[15] = d
+
+		a = v[1]
+		b = v[6]
+		c = v[11]
+		d = v[12]
+		a = a + b + m[s10]
+		d ^= a
+		d = (d >> 32u64) | (d << 32u64)
+		c += d
+		b ^= c
+		b = (b >> 24u64) | (b << 40u64)
+		a = a + b + m[s11]
+		d ^= a
+		d = (d >> 16u64) | (d << 48u64)
+		c += d
+		b ^= c
+		b = (b >> 63u64) | (b << 1u64)
+		v[1] = a
+		v[6] = b
+		v[11] = c
+		v[12] = d
+
+		a = v[2]
+		b = v[7]
+		c = v[8]
+		d = v[13]
+		a = a + b + m[s12]
+		d ^= a
+		d = (d >> 32u64) | (d << 32u64)
+		c += d
+		b ^= c
+		b = (b >> 24u64) | (b << 40u64)
+		a = a + b + m[s13]
+		d ^= a
+		d = (d >> 16u64) | (d << 48u64)
+		c += d
+		b ^= c
+		b = (b >> 63u64) | (b << 1u64)
+		v[2] = a
+		v[7] = b
+		v[8] = c
+		v[13] = d
+
+		a = v[3]
+		b = v[4]
+		c = v[9]
+		d = v[14]
+		a = a + b + m[s14]
+		d ^= a
+		d = (d >> 32u64) | (d << 32u64)
+		c += d
+		b ^= c
+		b = (b >> 24u64) | (b << 40u64)
+		a = a + b + m[s15]
+		d ^= a
+		d = (d >> 16u64) | (d << 48u64)
+		c += d
+		b ^= c
+		b = (b >> 63u64) | (b << 1u64)
+		v[3] = a
+		v[4] = b
+		v[9] = c
+		v[14] = d
+	}
 }
 
 /// Core BLAKE2b compression function F operating directly on state `h` and 16-word message block `m`.
 @NoGC
 unsafe fun Blake2bCompressWords(h: *U64, m: *U64, t0: U64, t1: U64, isFinal: Bool) {
-	// SAFETY: Caller guarantees `h` has 8 words and `m` has 16 words.
+	// SAFETY: POD 16-word stack array; all 16 lanes `v[0..15]` are written immediately below before read.
+	let vArr: Array[U64, 16] = unsafe mem.Uninit[Array[U64, 16]]()
+	// SAFETY: Caller guarantees `h` has 8 words and `m` has 16 words; `vArr` is a fixed 16-word stack array.
 	unsafe {
-		var v0 = h[0]
-		var v1 = h[1]
-		var v2 = h[2]
-		var v3 = h[3]
-		var v4 = h[4]
-		var v5 = h[5]
-		var v6 = h[6]
-		var v7 = h[7]
-		var v8 = BLAKE2B_IV0
-		var v9 = BLAKE2B_IV1
-		var v10 = BLAKE2B_IV2
-		var v11 = BLAKE2B_IV3
-		var v12 = BLAKE2B_IV4 ^ t0
-		var v13 = BLAKE2B_IV5 ^ t1
-		var v14 = if isFinal {
+		let v = vArr.AsPtr()
+		v[0] = h[0]
+		v[1] = h[1]
+		v[2] = h[2]
+		v[3] = h[3]
+		v[4] = h[4]
+		v[5] = h[5]
+		v[6] = h[6]
+		v[7] = h[7]
+		v[8] = BLAKE2B_IV0
+		v[9] = BLAKE2B_IV1
+		v[10] = BLAKE2B_IV2
+		v[11] = BLAKE2B_IV3
+		v[12] = BLAKE2B_IV4 ^ t0
+		v[13] = BLAKE2B_IV5 ^ t1
+		v[14] = if isFinal {
 			BLAKE2B_IV6 ^ 0xFFFFFFFFFFFFFFFFu64
 		} else {
 			BLAKE2B_IV6
 		}
-		var v15 = BLAKE2B_IV7
+		v[15] = BLAKE2B_IV7
 
-		let m0 = m[0]
-		let m1 = m[1]
-		let m2 = m[2]
-		let m3 = m[3]
-		let m4 = m[4]
-		let m5 = m[5]
-		let m6 = m[6]
-		let m7 = m[7]
-		let m8 = m[8]
-		let m9 = m[9]
-		let m10 = m[10]
-		let m11 = m[11]
-		let m12 = m[12]
-		let m13 = m[13]
-		let m14 = m[14]
-		let m15 = m[15]
-		// Round 0
-		v0 = v0 + v4 + m0
-		v12 = Rotr64(v12 ^ v0, 32u64)
-		v8 = v8 + v12
-		v4 = Rotr64(v4 ^ v8, 24u64)
-		v0 = v0 + v4 + m1
-		v12 = Rotr64(v12 ^ v0, 16u64)
-		v8 = v8 + v12
-		v4 = Rotr64(v4 ^ v8, 63u64)
-		v1 = v1 + v5 + m2
-		v13 = Rotr64(v13 ^ v1, 32u64)
-		v9 = v9 + v13
-		v5 = Rotr64(v5 ^ v9, 24u64)
-		v1 = v1 + v5 + m3
-		v13 = Rotr64(v13 ^ v1, 16u64)
-		v9 = v9 + v13
-		v5 = Rotr64(v5 ^ v9, 63u64)
-		v2 = v2 + v6 + m4
-		v14 = Rotr64(v14 ^ v2, 32u64)
-		v10 = v10 + v14
-		v6 = Rotr64(v6 ^ v10, 24u64)
-		v2 = v2 + v6 + m5
-		v14 = Rotr64(v14 ^ v2, 16u64)
-		v10 = v10 + v14
-		v6 = Rotr64(v6 ^ v10, 63u64)
-		v3 = v3 + v7 + m6
-		v15 = Rotr64(v15 ^ v3, 32u64)
-		v11 = v11 + v15
-		v7 = Rotr64(v7 ^ v11, 24u64)
-		v3 = v3 + v7 + m7
-		v15 = Rotr64(v15 ^ v3, 16u64)
-		v11 = v11 + v15
-		v7 = Rotr64(v7 ^ v11, 63u64)
-		v0 = v0 + v5 + m8
-		v15 = Rotr64(v15 ^ v0, 32u64)
-		v10 = v10 + v15
-		v5 = Rotr64(v5 ^ v10, 24u64)
-		v0 = v0 + v5 + m9
-		v15 = Rotr64(v15 ^ v0, 16u64)
-		v10 = v10 + v15
-		v5 = Rotr64(v5 ^ v10, 63u64)
-		v1 = v1 + v6 + m10
-		v12 = Rotr64(v12 ^ v1, 32u64)
-		v11 = v11 + v12
-		v6 = Rotr64(v6 ^ v11, 24u64)
-		v1 = v1 + v6 + m11
-		v12 = Rotr64(v12 ^ v1, 16u64)
-		v11 = v11 + v12
-		v6 = Rotr64(v6 ^ v11, 63u64)
-		v2 = v2 + v7 + m12
-		v13 = Rotr64(v13 ^ v2, 32u64)
-		v8 = v8 + v13
-		v7 = Rotr64(v7 ^ v8, 24u64)
-		v2 = v2 + v7 + m13
-		v13 = Rotr64(v13 ^ v2, 16u64)
-		v8 = v8 + v13
-		v7 = Rotr64(v7 ^ v8, 63u64)
-		v3 = v3 + v4 + m14
-		v14 = Rotr64(v14 ^ v3, 32u64)
-		v9 = v9 + v14
-		v4 = Rotr64(v4 ^ v9, 24u64)
-		v3 = v3 + v4 + m15
-		v14 = Rotr64(v14 ^ v3, 16u64)
-		v9 = v9 + v14
-		v4 = Rotr64(v4 ^ v9, 63u64)
-		// Round 1
-		v0 = v0 + v4 + m14
-		v12 = Rotr64(v12 ^ v0, 32u64)
-		v8 = v8 + v12
-		v4 = Rotr64(v4 ^ v8, 24u64)
-		v0 = v0 + v4 + m10
-		v12 = Rotr64(v12 ^ v0, 16u64)
-		v8 = v8 + v12
-		v4 = Rotr64(v4 ^ v8, 63u64)
-		v1 = v1 + v5 + m4
-		v13 = Rotr64(v13 ^ v1, 32u64)
-		v9 = v9 + v13
-		v5 = Rotr64(v5 ^ v9, 24u64)
-		v1 = v1 + v5 + m8
-		v13 = Rotr64(v13 ^ v1, 16u64)
-		v9 = v9 + v13
-		v5 = Rotr64(v5 ^ v9, 63u64)
-		v2 = v2 + v6 + m9
-		v14 = Rotr64(v14 ^ v2, 32u64)
-		v10 = v10 + v14
-		v6 = Rotr64(v6 ^ v10, 24u64)
-		v2 = v2 + v6 + m15
-		v14 = Rotr64(v14 ^ v2, 16u64)
-		v10 = v10 + v14
-		v6 = Rotr64(v6 ^ v10, 63u64)
-		v3 = v3 + v7 + m13
-		v15 = Rotr64(v15 ^ v3, 32u64)
-		v11 = v11 + v15
-		v7 = Rotr64(v7 ^ v11, 24u64)
-		v3 = v3 + v7 + m6
-		v15 = Rotr64(v15 ^ v3, 16u64)
-		v11 = v11 + v15
-		v7 = Rotr64(v7 ^ v11, 63u64)
-		v0 = v0 + v5 + m1
-		v15 = Rotr64(v15 ^ v0, 32u64)
-		v10 = v10 + v15
-		v5 = Rotr64(v5 ^ v10, 24u64)
-		v0 = v0 + v5 + m12
-		v15 = Rotr64(v15 ^ v0, 16u64)
-		v10 = v10 + v15
-		v5 = Rotr64(v5 ^ v10, 63u64)
-		v1 = v1 + v6 + m0
-		v12 = Rotr64(v12 ^ v1, 32u64)
-		v11 = v11 + v12
-		v6 = Rotr64(v6 ^ v11, 24u64)
-		v1 = v1 + v6 + m2
-		v12 = Rotr64(v12 ^ v1, 16u64)
-		v11 = v11 + v12
-		v6 = Rotr64(v6 ^ v11, 63u64)
-		v2 = v2 + v7 + m11
-		v13 = Rotr64(v13 ^ v2, 32u64)
-		v8 = v8 + v13
-		v7 = Rotr64(v7 ^ v8, 24u64)
-		v2 = v2 + v7 + m7
-		v13 = Rotr64(v13 ^ v2, 16u64)
-		v8 = v8 + v13
-		v7 = Rotr64(v7 ^ v8, 63u64)
-		v3 = v3 + v4 + m5
-		v14 = Rotr64(v14 ^ v3, 32u64)
-		v9 = v9 + v14
-		v4 = Rotr64(v4 ^ v9, 24u64)
-		v3 = v3 + v4 + m3
-		v14 = Rotr64(v14 ^ v3, 16u64)
-		v9 = v9 + v14
-		v4 = Rotr64(v4 ^ v9, 63u64)
-		// Round 2
-		v0 = v0 + v4 + m11
-		v12 = Rotr64(v12 ^ v0, 32u64)
-		v8 = v8 + v12
-		v4 = Rotr64(v4 ^ v8, 24u64)
-		v0 = v0 + v4 + m8
-		v12 = Rotr64(v12 ^ v0, 16u64)
-		v8 = v8 + v12
-		v4 = Rotr64(v4 ^ v8, 63u64)
-		v1 = v1 + v5 + m12
-		v13 = Rotr64(v13 ^ v1, 32u64)
-		v9 = v9 + v13
-		v5 = Rotr64(v5 ^ v9, 24u64)
-		v1 = v1 + v5 + m0
-		v13 = Rotr64(v13 ^ v1, 16u64)
-		v9 = v9 + v13
-		v5 = Rotr64(v5 ^ v9, 63u64)
-		v2 = v2 + v6 + m5
-		v14 = Rotr64(v14 ^ v2, 32u64)
-		v10 = v10 + v14
-		v6 = Rotr64(v6 ^ v10, 24u64)
-		v2 = v2 + v6 + m2
-		v14 = Rotr64(v14 ^ v2, 16u64)
-		v10 = v10 + v14
-		v6 = Rotr64(v6 ^ v10, 63u64)
-		v3 = v3 + v7 + m15
-		v15 = Rotr64(v15 ^ v3, 32u64)
-		v11 = v11 + v15
-		v7 = Rotr64(v7 ^ v11, 24u64)
-		v3 = v3 + v7 + m13
-		v15 = Rotr64(v15 ^ v3, 16u64)
-		v11 = v11 + v15
-		v7 = Rotr64(v7 ^ v11, 63u64)
-		v0 = v0 + v5 + m10
-		v15 = Rotr64(v15 ^ v0, 32u64)
-		v10 = v10 + v15
-		v5 = Rotr64(v5 ^ v10, 24u64)
-		v0 = v0 + v5 + m14
-		v15 = Rotr64(v15 ^ v0, 16u64)
-		v10 = v10 + v15
-		v5 = Rotr64(v5 ^ v10, 63u64)
-		v1 = v1 + v6 + m3
-		v12 = Rotr64(v12 ^ v1, 32u64)
-		v11 = v11 + v12
-		v6 = Rotr64(v6 ^ v11, 24u64)
-		v1 = v1 + v6 + m6
-		v12 = Rotr64(v12 ^ v1, 16u64)
-		v11 = v11 + v12
-		v6 = Rotr64(v6 ^ v11, 63u64)
-		v2 = v2 + v7 + m7
-		v13 = Rotr64(v13 ^ v2, 32u64)
-		v8 = v8 + v13
-		v7 = Rotr64(v7 ^ v8, 24u64)
-		v2 = v2 + v7 + m1
-		v13 = Rotr64(v13 ^ v2, 16u64)
-		v8 = v8 + v13
-		v7 = Rotr64(v7 ^ v8, 63u64)
-		v3 = v3 + v4 + m9
-		v14 = Rotr64(v14 ^ v3, 32u64)
-		v9 = v9 + v14
-		v4 = Rotr64(v4 ^ v9, 24u64)
-		v3 = v3 + v4 + m4
-		v14 = Rotr64(v14 ^ v3, 16u64)
-		v9 = v9 + v14
-		v4 = Rotr64(v4 ^ v9, 63u64)
-		// Round 3
-		v0 = v0 + v4 + m7
-		v12 = Rotr64(v12 ^ v0, 32u64)
-		v8 = v8 + v12
-		v4 = Rotr64(v4 ^ v8, 24u64)
-		v0 = v0 + v4 + m9
-		v12 = Rotr64(v12 ^ v0, 16u64)
-		v8 = v8 + v12
-		v4 = Rotr64(v4 ^ v8, 63u64)
-		v1 = v1 + v5 + m3
-		v13 = Rotr64(v13 ^ v1, 32u64)
-		v9 = v9 + v13
-		v5 = Rotr64(v5 ^ v9, 24u64)
-		v1 = v1 + v5 + m1
-		v13 = Rotr64(v13 ^ v1, 16u64)
-		v9 = v9 + v13
-		v5 = Rotr64(v5 ^ v9, 63u64)
-		v2 = v2 + v6 + m13
-		v14 = Rotr64(v14 ^ v2, 32u64)
-		v10 = v10 + v14
-		v6 = Rotr64(v6 ^ v10, 24u64)
-		v2 = v2 + v6 + m12
-		v14 = Rotr64(v14 ^ v2, 16u64)
-		v10 = v10 + v14
-		v6 = Rotr64(v6 ^ v10, 63u64)
-		v3 = v3 + v7 + m11
-		v15 = Rotr64(v15 ^ v3, 32u64)
-		v11 = v11 + v15
-		v7 = Rotr64(v7 ^ v11, 24u64)
-		v3 = v3 + v7 + m14
-		v15 = Rotr64(v15 ^ v3, 16u64)
-		v11 = v11 + v15
-		v7 = Rotr64(v7 ^ v11, 63u64)
-		v0 = v0 + v5 + m2
-		v15 = Rotr64(v15 ^ v0, 32u64)
-		v10 = v10 + v15
-		v5 = Rotr64(v5 ^ v10, 24u64)
-		v0 = v0 + v5 + m6
-		v15 = Rotr64(v15 ^ v0, 16u64)
-		v10 = v10 + v15
-		v5 = Rotr64(v5 ^ v10, 63u64)
-		v1 = v1 + v6 + m5
-		v12 = Rotr64(v12 ^ v1, 32u64)
-		v11 = v11 + v12
-		v6 = Rotr64(v6 ^ v11, 24u64)
-		v1 = v1 + v6 + m10
-		v12 = Rotr64(v12 ^ v1, 16u64)
-		v11 = v11 + v12
-		v6 = Rotr64(v6 ^ v11, 63u64)
-		v2 = v2 + v7 + m4
-		v13 = Rotr64(v13 ^ v2, 32u64)
-		v8 = v8 + v13
-		v7 = Rotr64(v7 ^ v8, 24u64)
-		v2 = v2 + v7 + m0
-		v13 = Rotr64(v13 ^ v2, 16u64)
-		v8 = v8 + v13
-		v7 = Rotr64(v7 ^ v8, 63u64)
-		v3 = v3 + v4 + m15
-		v14 = Rotr64(v14 ^ v3, 32u64)
-		v9 = v9 + v14
-		v4 = Rotr64(v4 ^ v9, 24u64)
-		v3 = v3 + v4 + m8
-		v14 = Rotr64(v14 ^ v3, 16u64)
-		v9 = v9 + v14
-		v4 = Rotr64(v4 ^ v9, 63u64)
-		// Round 4
-		v0 = v0 + v4 + m9
-		v12 = Rotr64(v12 ^ v0, 32u64)
-		v8 = v8 + v12
-		v4 = Rotr64(v4 ^ v8, 24u64)
-		v0 = v0 + v4 + m0
-		v12 = Rotr64(v12 ^ v0, 16u64)
-		v8 = v8 + v12
-		v4 = Rotr64(v4 ^ v8, 63u64)
-		v1 = v1 + v5 + m5
-		v13 = Rotr64(v13 ^ v1, 32u64)
-		v9 = v9 + v13
-		v5 = Rotr64(v5 ^ v9, 24u64)
-		v1 = v1 + v5 + m7
-		v13 = Rotr64(v13 ^ v1, 16u64)
-		v9 = v9 + v13
-		v5 = Rotr64(v5 ^ v9, 63u64)
-		v2 = v2 + v6 + m2
-		v14 = Rotr64(v14 ^ v2, 32u64)
-		v10 = v10 + v14
-		v6 = Rotr64(v6 ^ v10, 24u64)
-		v2 = v2 + v6 + m4
-		v14 = Rotr64(v14 ^ v2, 16u64)
-		v10 = v10 + v14
-		v6 = Rotr64(v6 ^ v10, 63u64)
-		v3 = v3 + v7 + m10
-		v15 = Rotr64(v15 ^ v3, 32u64)
-		v11 = v11 + v15
-		v7 = Rotr64(v7 ^ v11, 24u64)
-		v3 = v3 + v7 + m15
-		v15 = Rotr64(v15 ^ v3, 16u64)
-		v11 = v11 + v15
-		v7 = Rotr64(v7 ^ v11, 63u64)
-		v0 = v0 + v5 + m14
-		v15 = Rotr64(v15 ^ v0, 32u64)
-		v10 = v10 + v15
-		v5 = Rotr64(v5 ^ v10, 24u64)
-		v0 = v0 + v5 + m1
-		v15 = Rotr64(v15 ^ v0, 16u64)
-		v10 = v10 + v15
-		v5 = Rotr64(v5 ^ v10, 63u64)
-		v1 = v1 + v6 + m11
-		v12 = Rotr64(v12 ^ v1, 32u64)
-		v11 = v11 + v12
-		v6 = Rotr64(v6 ^ v11, 24u64)
-		v1 = v1 + v6 + m12
-		v12 = Rotr64(v12 ^ v1, 16u64)
-		v11 = v11 + v12
-		v6 = Rotr64(v6 ^ v11, 63u64)
-		v2 = v2 + v7 + m6
-		v13 = Rotr64(v13 ^ v2, 32u64)
-		v8 = v8 + v13
-		v7 = Rotr64(v7 ^ v8, 24u64)
-		v2 = v2 + v7 + m8
-		v13 = Rotr64(v13 ^ v2, 16u64)
-		v8 = v8 + v13
-		v7 = Rotr64(v7 ^ v8, 63u64)
-		v3 = v3 + v4 + m3
-		v14 = Rotr64(v14 ^ v3, 32u64)
-		v9 = v9 + v14
-		v4 = Rotr64(v4 ^ v9, 24u64)
-		v3 = v3 + v4 + m13
-		v14 = Rotr64(v14 ^ v3, 16u64)
-		v9 = v9 + v14
-		v4 = Rotr64(v4 ^ v9, 63u64)
-		// Round 5
-		v0 = v0 + v4 + m2
-		v12 = Rotr64(v12 ^ v0, 32u64)
-		v8 = v8 + v12
-		v4 = Rotr64(v4 ^ v8, 24u64)
-		v0 = v0 + v4 + m12
-		v12 = Rotr64(v12 ^ v0, 16u64)
-		v8 = v8 + v12
-		v4 = Rotr64(v4 ^ v8, 63u64)
-		v1 = v1 + v5 + m6
-		v13 = Rotr64(v13 ^ v1, 32u64)
-		v9 = v9 + v13
-		v5 = Rotr64(v5 ^ v9, 24u64)
-		v1 = v1 + v5 + m10
-		v13 = Rotr64(v13 ^ v1, 16u64)
-		v9 = v9 + v13
-		v5 = Rotr64(v5 ^ v9, 63u64)
-		v2 = v2 + v6 + m0
-		v14 = Rotr64(v14 ^ v2, 32u64)
-		v10 = v10 + v14
-		v6 = Rotr64(v6 ^ v10, 24u64)
-		v2 = v2 + v6 + m11
-		v14 = Rotr64(v14 ^ v2, 16u64)
-		v10 = v10 + v14
-		v6 = Rotr64(v6 ^ v10, 63u64)
-		v3 = v3 + v7 + m8
-		v15 = Rotr64(v15 ^ v3, 32u64)
-		v11 = v11 + v15
-		v7 = Rotr64(v7 ^ v11, 24u64)
-		v3 = v3 + v7 + m3
-		v15 = Rotr64(v15 ^ v3, 16u64)
-		v11 = v11 + v15
-		v7 = Rotr64(v7 ^ v11, 63u64)
-		v0 = v0 + v5 + m4
-		v15 = Rotr64(v15 ^ v0, 32u64)
-		v10 = v10 + v15
-		v5 = Rotr64(v5 ^ v10, 24u64)
-		v0 = v0 + v5 + m13
-		v15 = Rotr64(v15 ^ v0, 16u64)
-		v10 = v10 + v15
-		v5 = Rotr64(v5 ^ v10, 63u64)
-		v1 = v1 + v6 + m7
-		v12 = Rotr64(v12 ^ v1, 32u64)
-		v11 = v11 + v12
-		v6 = Rotr64(v6 ^ v11, 24u64)
-		v1 = v1 + v6 + m5
-		v12 = Rotr64(v12 ^ v1, 16u64)
-		v11 = v11 + v12
-		v6 = Rotr64(v6 ^ v11, 63u64)
-		v2 = v2 + v7 + m15
-		v13 = Rotr64(v13 ^ v2, 32u64)
-		v8 = v8 + v13
-		v7 = Rotr64(v7 ^ v8, 24u64)
-		v2 = v2 + v7 + m14
-		v13 = Rotr64(v13 ^ v2, 16u64)
-		v8 = v8 + v13
-		v7 = Rotr64(v7 ^ v8, 63u64)
-		v3 = v3 + v4 + m1
-		v14 = Rotr64(v14 ^ v3, 32u64)
-		v9 = v9 + v14
-		v4 = Rotr64(v4 ^ v9, 24u64)
-		v3 = v3 + v4 + m9
-		v14 = Rotr64(v14 ^ v3, 16u64)
-		v9 = v9 + v14
-		v4 = Rotr64(v4 ^ v9, 63u64)
-		// Round 6
-		v0 = v0 + v4 + m12
-		v12 = Rotr64(v12 ^ v0, 32u64)
-		v8 = v8 + v12
-		v4 = Rotr64(v4 ^ v8, 24u64)
-		v0 = v0 + v4 + m5
-		v12 = Rotr64(v12 ^ v0, 16u64)
-		v8 = v8 + v12
-		v4 = Rotr64(v4 ^ v8, 63u64)
-		v1 = v1 + v5 + m1
-		v13 = Rotr64(v13 ^ v1, 32u64)
-		v9 = v9 + v13
-		v5 = Rotr64(v5 ^ v9, 24u64)
-		v1 = v1 + v5 + m15
-		v13 = Rotr64(v13 ^ v1, 16u64)
-		v9 = v9 + v13
-		v5 = Rotr64(v5 ^ v9, 63u64)
-		v2 = v2 + v6 + m14
-		v14 = Rotr64(v14 ^ v2, 32u64)
-		v10 = v10 + v14
-		v6 = Rotr64(v6 ^ v10, 24u64)
-		v2 = v2 + v6 + m13
-		v14 = Rotr64(v14 ^ v2, 16u64)
-		v10 = v10 + v14
-		v6 = Rotr64(v6 ^ v10, 63u64)
-		v3 = v3 + v7 + m4
-		v15 = Rotr64(v15 ^ v3, 32u64)
-		v11 = v11 + v15
-		v7 = Rotr64(v7 ^ v11, 24u64)
-		v3 = v3 + v7 + m10
-		v15 = Rotr64(v15 ^ v3, 16u64)
-		v11 = v11 + v15
-		v7 = Rotr64(v7 ^ v11, 63u64)
-		v0 = v0 + v5 + m0
-		v15 = Rotr64(v15 ^ v0, 32u64)
-		v10 = v10 + v15
-		v5 = Rotr64(v5 ^ v10, 24u64)
-		v0 = v0 + v5 + m7
-		v15 = Rotr64(v15 ^ v0, 16u64)
-		v10 = v10 + v15
-		v5 = Rotr64(v5 ^ v10, 63u64)
-		v1 = v1 + v6 + m6
-		v12 = Rotr64(v12 ^ v1, 32u64)
-		v11 = v11 + v12
-		v6 = Rotr64(v6 ^ v11, 24u64)
-		v1 = v1 + v6 + m3
-		v12 = Rotr64(v12 ^ v1, 16u64)
-		v11 = v11 + v12
-		v6 = Rotr64(v6 ^ v11, 63u64)
-		v2 = v2 + v7 + m9
-		v13 = Rotr64(v13 ^ v2, 32u64)
-		v8 = v8 + v13
-		v7 = Rotr64(v7 ^ v8, 24u64)
-		v2 = v2 + v7 + m2
-		v13 = Rotr64(v13 ^ v2, 16u64)
-		v8 = v8 + v13
-		v7 = Rotr64(v7 ^ v8, 63u64)
-		v3 = v3 + v4 + m8
-		v14 = Rotr64(v14 ^ v3, 32u64)
-		v9 = v9 + v14
-		v4 = Rotr64(v4 ^ v9, 24u64)
-		v3 = v3 + v4 + m11
-		v14 = Rotr64(v14 ^ v3, 16u64)
-		v9 = v9 + v14
-		v4 = Rotr64(v4 ^ v9, 63u64)
-		// Round 7
-		v0 = v0 + v4 + m13
-		v12 = Rotr64(v12 ^ v0, 32u64)
-		v8 = v8 + v12
-		v4 = Rotr64(v4 ^ v8, 24u64)
-		v0 = v0 + v4 + m11
-		v12 = Rotr64(v12 ^ v0, 16u64)
-		v8 = v8 + v12
-		v4 = Rotr64(v4 ^ v8, 63u64)
-		v1 = v1 + v5 + m7
-		v13 = Rotr64(v13 ^ v1, 32u64)
-		v9 = v9 + v13
-		v5 = Rotr64(v5 ^ v9, 24u64)
-		v1 = v1 + v5 + m14
-		v13 = Rotr64(v13 ^ v1, 16u64)
-		v9 = v9 + v13
-		v5 = Rotr64(v5 ^ v9, 63u64)
-		v2 = v2 + v6 + m12
-		v14 = Rotr64(v14 ^ v2, 32u64)
-		v10 = v10 + v14
-		v6 = Rotr64(v6 ^ v10, 24u64)
-		v2 = v2 + v6 + m1
-		v14 = Rotr64(v14 ^ v2, 16u64)
-		v10 = v10 + v14
-		v6 = Rotr64(v6 ^ v10, 63u64)
-		v3 = v3 + v7 + m3
-		v15 = Rotr64(v15 ^ v3, 32u64)
-		v11 = v11 + v15
-		v7 = Rotr64(v7 ^ v11, 24u64)
-		v3 = v3 + v7 + m9
-		v15 = Rotr64(v15 ^ v3, 16u64)
-		v11 = v11 + v15
-		v7 = Rotr64(v7 ^ v11, 63u64)
-		v0 = v0 + v5 + m5
-		v15 = Rotr64(v15 ^ v0, 32u64)
-		v10 = v10 + v15
-		v5 = Rotr64(v5 ^ v10, 24u64)
-		v0 = v0 + v5 + m0
-		v15 = Rotr64(v15 ^ v0, 16u64)
-		v10 = v10 + v15
-		v5 = Rotr64(v5 ^ v10, 63u64)
-		v1 = v1 + v6 + m15
-		v12 = Rotr64(v12 ^ v1, 32u64)
-		v11 = v11 + v12
-		v6 = Rotr64(v6 ^ v11, 24u64)
-		v1 = v1 + v6 + m4
-		v12 = Rotr64(v12 ^ v1, 16u64)
-		v11 = v11 + v12
-		v6 = Rotr64(v6 ^ v11, 63u64)
-		v2 = v2 + v7 + m8
-		v13 = Rotr64(v13 ^ v2, 32u64)
-		v8 = v8 + v13
-		v7 = Rotr64(v7 ^ v8, 24u64)
-		v2 = v2 + v7 + m6
-		v13 = Rotr64(v13 ^ v2, 16u64)
-		v8 = v8 + v13
-		v7 = Rotr64(v7 ^ v8, 63u64)
-		v3 = v3 + v4 + m2
-		v14 = Rotr64(v14 ^ v3, 32u64)
-		v9 = v9 + v14
-		v4 = Rotr64(v4 ^ v9, 24u64)
-		v3 = v3 + v4 + m10
-		v14 = Rotr64(v14 ^ v3, 16u64)
-		v9 = v9 + v14
-		v4 = Rotr64(v4 ^ v9, 63u64)
-		// Round 8
-		v0 = v0 + v4 + m6
-		v12 = Rotr64(v12 ^ v0, 32u64)
-		v8 = v8 + v12
-		v4 = Rotr64(v4 ^ v8, 24u64)
-		v0 = v0 + v4 + m15
-		v12 = Rotr64(v12 ^ v0, 16u64)
-		v8 = v8 + v12
-		v4 = Rotr64(v4 ^ v8, 63u64)
-		v1 = v1 + v5 + m14
-		v13 = Rotr64(v13 ^ v1, 32u64)
-		v9 = v9 + v13
-		v5 = Rotr64(v5 ^ v9, 24u64)
-		v1 = v1 + v5 + m9
-		v13 = Rotr64(v13 ^ v1, 16u64)
-		v9 = v9 + v13
-		v5 = Rotr64(v5 ^ v9, 63u64)
-		v2 = v2 + v6 + m11
-		v14 = Rotr64(v14 ^ v2, 32u64)
-		v10 = v10 + v14
-		v6 = Rotr64(v6 ^ v10, 24u64)
-		v2 = v2 + v6 + m3
-		v14 = Rotr64(v14 ^ v2, 16u64)
-		v10 = v10 + v14
-		v6 = Rotr64(v6 ^ v10, 63u64)
-		v3 = v3 + v7 + m0
-		v15 = Rotr64(v15 ^ v3, 32u64)
-		v11 = v11 + v15
-		v7 = Rotr64(v7 ^ v11, 24u64)
-		v3 = v3 + v7 + m8
-		v15 = Rotr64(v15 ^ v3, 16u64)
-		v11 = v11 + v15
-		v7 = Rotr64(v7 ^ v11, 63u64)
-		v0 = v0 + v5 + m12
-		v15 = Rotr64(v15 ^ v0, 32u64)
-		v10 = v10 + v15
-		v5 = Rotr64(v5 ^ v10, 24u64)
-		v0 = v0 + v5 + m2
-		v15 = Rotr64(v15 ^ v0, 16u64)
-		v10 = v10 + v15
-		v5 = Rotr64(v5 ^ v10, 63u64)
-		v1 = v1 + v6 + m13
-		v12 = Rotr64(v12 ^ v1, 32u64)
-		v11 = v11 + v12
-		v6 = Rotr64(v6 ^ v11, 24u64)
-		v1 = v1 + v6 + m7
-		v12 = Rotr64(v12 ^ v1, 16u64)
-		v11 = v11 + v12
-		v6 = Rotr64(v6 ^ v11, 63u64)
-		v2 = v2 + v7 + m1
-		v13 = Rotr64(v13 ^ v2, 32u64)
-		v8 = v8 + v13
-		v7 = Rotr64(v7 ^ v8, 24u64)
-		v2 = v2 + v7 + m4
-		v13 = Rotr64(v13 ^ v2, 16u64)
-		v8 = v8 + v13
-		v7 = Rotr64(v7 ^ v8, 63u64)
-		v3 = v3 + v4 + m10
-		v14 = Rotr64(v14 ^ v3, 32u64)
-		v9 = v9 + v14
-		v4 = Rotr64(v4 ^ v9, 24u64)
-		v3 = v3 + v4 + m5
-		v14 = Rotr64(v14 ^ v3, 16u64)
-		v9 = v9 + v14
-		v4 = Rotr64(v4 ^ v9, 63u64)
-		// Round 9
-		v0 = v0 + v4 + m10
-		v12 = Rotr64(v12 ^ v0, 32u64)
-		v8 = v8 + v12
-		v4 = Rotr64(v4 ^ v8, 24u64)
-		v0 = v0 + v4 + m2
-		v12 = Rotr64(v12 ^ v0, 16u64)
-		v8 = v8 + v12
-		v4 = Rotr64(v4 ^ v8, 63u64)
-		v1 = v1 + v5 + m8
-		v13 = Rotr64(v13 ^ v1, 32u64)
-		v9 = v9 + v13
-		v5 = Rotr64(v5 ^ v9, 24u64)
-		v1 = v1 + v5 + m4
-		v13 = Rotr64(v13 ^ v1, 16u64)
-		v9 = v9 + v13
-		v5 = Rotr64(v5 ^ v9, 63u64)
-		v2 = v2 + v6 + m7
-		v14 = Rotr64(v14 ^ v2, 32u64)
-		v10 = v10 + v14
-		v6 = Rotr64(v6 ^ v10, 24u64)
-		v2 = v2 + v6 + m6
-		v14 = Rotr64(v14 ^ v2, 16u64)
-		v10 = v10 + v14
-		v6 = Rotr64(v6 ^ v10, 63u64)
-		v3 = v3 + v7 + m1
-		v15 = Rotr64(v15 ^ v3, 32u64)
-		v11 = v11 + v15
-		v7 = Rotr64(v7 ^ v11, 24u64)
-		v3 = v3 + v7 + m5
-		v15 = Rotr64(v15 ^ v3, 16u64)
-		v11 = v11 + v15
-		v7 = Rotr64(v7 ^ v11, 63u64)
-		v0 = v0 + v5 + m15
-		v15 = Rotr64(v15 ^ v0, 32u64)
-		v10 = v10 + v15
-		v5 = Rotr64(v5 ^ v10, 24u64)
-		v0 = v0 + v5 + m11
-		v15 = Rotr64(v15 ^ v0, 16u64)
-		v10 = v10 + v15
-		v5 = Rotr64(v5 ^ v10, 63u64)
-		v1 = v1 + v6 + m9
-		v12 = Rotr64(v12 ^ v1, 32u64)
-		v11 = v11 + v12
-		v6 = Rotr64(v6 ^ v11, 24u64)
-		v1 = v1 + v6 + m14
-		v12 = Rotr64(v12 ^ v1, 16u64)
-		v11 = v11 + v12
-		v6 = Rotr64(v6 ^ v11, 63u64)
-		v2 = v2 + v7 + m3
-		v13 = Rotr64(v13 ^ v2, 32u64)
-		v8 = v8 + v13
-		v7 = Rotr64(v7 ^ v8, 24u64)
-		v2 = v2 + v7 + m12
-		v13 = Rotr64(v13 ^ v2, 16u64)
-		v8 = v8 + v13
-		v7 = Rotr64(v7 ^ v8, 63u64)
-		v3 = v3 + v4 + m13
-		v14 = Rotr64(v14 ^ v3, 32u64)
-		v9 = v9 + v14
-		v4 = Rotr64(v4 ^ v9, 24u64)
-		v3 = v3 + v4 + m0
-		v14 = Rotr64(v14 ^ v3, 16u64)
-		v9 = v9 + v14
-		v4 = Rotr64(v4 ^ v9, 63u64)
-		// Round 10
-		v0 = v0 + v4 + m0
-		v12 = Rotr64(v12 ^ v0, 32u64)
-		v8 = v8 + v12
-		v4 = Rotr64(v4 ^ v8, 24u64)
-		v0 = v0 + v4 + m1
-		v12 = Rotr64(v12 ^ v0, 16u64)
-		v8 = v8 + v12
-		v4 = Rotr64(v4 ^ v8, 63u64)
-		v1 = v1 + v5 + m2
-		v13 = Rotr64(v13 ^ v1, 32u64)
-		v9 = v9 + v13
-		v5 = Rotr64(v5 ^ v9, 24u64)
-		v1 = v1 + v5 + m3
-		v13 = Rotr64(v13 ^ v1, 16u64)
-		v9 = v9 + v13
-		v5 = Rotr64(v5 ^ v9, 63u64)
-		v2 = v2 + v6 + m4
-		v14 = Rotr64(v14 ^ v2, 32u64)
-		v10 = v10 + v14
-		v6 = Rotr64(v6 ^ v10, 24u64)
-		v2 = v2 + v6 + m5
-		v14 = Rotr64(v14 ^ v2, 16u64)
-		v10 = v10 + v14
-		v6 = Rotr64(v6 ^ v10, 63u64)
-		v3 = v3 + v7 + m6
-		v15 = Rotr64(v15 ^ v3, 32u64)
-		v11 = v11 + v15
-		v7 = Rotr64(v7 ^ v11, 24u64)
-		v3 = v3 + v7 + m7
-		v15 = Rotr64(v15 ^ v3, 16u64)
-		v11 = v11 + v15
-		v7 = Rotr64(v7 ^ v11, 63u64)
-		v0 = v0 + v5 + m8
-		v15 = Rotr64(v15 ^ v0, 32u64)
-		v10 = v10 + v15
-		v5 = Rotr64(v5 ^ v10, 24u64)
-		v0 = v0 + v5 + m9
-		v15 = Rotr64(v15 ^ v0, 16u64)
-		v10 = v10 + v15
-		v5 = Rotr64(v5 ^ v10, 63u64)
-		v1 = v1 + v6 + m10
-		v12 = Rotr64(v12 ^ v1, 32u64)
-		v11 = v11 + v12
-		v6 = Rotr64(v6 ^ v11, 24u64)
-		v1 = v1 + v6 + m11
-		v12 = Rotr64(v12 ^ v1, 16u64)
-		v11 = v11 + v12
-		v6 = Rotr64(v6 ^ v11, 63u64)
-		v2 = v2 + v7 + m12
-		v13 = Rotr64(v13 ^ v2, 32u64)
-		v8 = v8 + v13
-		v7 = Rotr64(v7 ^ v8, 24u64)
-		v2 = v2 + v7 + m13
-		v13 = Rotr64(v13 ^ v2, 16u64)
-		v8 = v8 + v13
-		v7 = Rotr64(v7 ^ v8, 63u64)
-		v3 = v3 + v4 + m14
-		v14 = Rotr64(v14 ^ v3, 32u64)
-		v9 = v9 + v14
-		v4 = Rotr64(v4 ^ v9, 24u64)
-		v3 = v3 + v4 + m15
-		v14 = Rotr64(v14 ^ v3, 16u64)
-		v9 = v9 + v14
-		v4 = Rotr64(v4 ^ v9, 63u64)
-		// Round 11
-		v0 = v0 + v4 + m14
-		v12 = Rotr64(v12 ^ v0, 32u64)
-		v8 = v8 + v12
-		v4 = Rotr64(v4 ^ v8, 24u64)
-		v0 = v0 + v4 + m10
-		v12 = Rotr64(v12 ^ v0, 16u64)
-		v8 = v8 + v12
-		v4 = Rotr64(v4 ^ v8, 63u64)
-		v1 = v1 + v5 + m4
-		v13 = Rotr64(v13 ^ v1, 32u64)
-		v9 = v9 + v13
-		v5 = Rotr64(v5 ^ v9, 24u64)
-		v1 = v1 + v5 + m8
-		v13 = Rotr64(v13 ^ v1, 16u64)
-		v9 = v9 + v13
-		v5 = Rotr64(v5 ^ v9, 63u64)
-		v2 = v2 + v6 + m9
-		v14 = Rotr64(v14 ^ v2, 32u64)
-		v10 = v10 + v14
-		v6 = Rotr64(v6 ^ v10, 24u64)
-		v2 = v2 + v6 + m15
-		v14 = Rotr64(v14 ^ v2, 16u64)
-		v10 = v10 + v14
-		v6 = Rotr64(v6 ^ v10, 63u64)
-		v3 = v3 + v7 + m13
-		v15 = Rotr64(v15 ^ v3, 32u64)
-		v11 = v11 + v15
-		v7 = Rotr64(v7 ^ v11, 24u64)
-		v3 = v3 + v7 + m6
-		v15 = Rotr64(v15 ^ v3, 16u64)
-		v11 = v11 + v15
-		v7 = Rotr64(v7 ^ v11, 63u64)
-		v0 = v0 + v5 + m1
-		v15 = Rotr64(v15 ^ v0, 32u64)
-		v10 = v10 + v15
-		v5 = Rotr64(v5 ^ v10, 24u64)
-		v0 = v0 + v5 + m12
-		v15 = Rotr64(v15 ^ v0, 16u64)
-		v10 = v10 + v15
-		v5 = Rotr64(v5 ^ v10, 63u64)
-		v1 = v1 + v6 + m0
-		v12 = Rotr64(v12 ^ v1, 32u64)
-		v11 = v11 + v12
-		v6 = Rotr64(v6 ^ v11, 24u64)
-		v1 = v1 + v6 + m2
-		v12 = Rotr64(v12 ^ v1, 16u64)
-		v11 = v11 + v12
-		v6 = Rotr64(v6 ^ v11, 63u64)
-		v2 = v2 + v7 + m11
-		v13 = Rotr64(v13 ^ v2, 32u64)
-		v8 = v8 + v13
-		v7 = Rotr64(v7 ^ v8, 24u64)
-		v2 = v2 + v7 + m7
-		v13 = Rotr64(v13 ^ v2, 16u64)
-		v8 = v8 + v13
-		v7 = Rotr64(v7 ^ v8, 63u64)
-		v3 = v3 + v4 + m5
-		v14 = Rotr64(v14 ^ v3, 32u64)
-		v9 = v9 + v14
-		v4 = Rotr64(v4 ^ v9, 24u64)
-		v3 = v3 + v4 + m3
-		v14 = Rotr64(v14 ^ v3, 16u64)
-		v9 = v9 + v14
-		v4 = Rotr64(v4 ^ v9, 63u64)
+		Blake2bRound4Var(v, m, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
+		Blake2bRound4Var(v, m, 14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3)
+		Blake2bRound4Var(v, m, 11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4)
+		Blake2bRound4Var(v, m, 7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8)
+		Blake2bRound4Var(v, m, 9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13)
+		Blake2bRound4Var(v, m, 2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9)
+		Blake2bRound4Var(v, m, 12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11)
+		Blake2bRound4Var(v, m, 13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10)
+		Blake2bRound4Var(v, m, 6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5)
+		Blake2bRound4Var(v, m, 10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0)
+		Blake2bRound4Var(v, m, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
+		Blake2bRound4Var(v, m, 14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3)
 
-		h[0] = h[0] ^ v0 ^ v8
-		h[1] = h[1] ^ v1 ^ v9
-		h[2] = h[2] ^ v2 ^ v10
-		h[3] = h[3] ^ v3 ^ v11
-		h[4] = h[4] ^ v4 ^ v12
-		h[5] = h[5] ^ v5 ^ v13
-		h[6] = h[6] ^ v6 ^ v14
-		h[7] = h[7] ^ v7 ^ v15
+		h[0] = h[0] ^ v[0] ^ v[8]
+		h[1] = h[1] ^ v[1] ^ v[9]
+		h[2] = h[2] ^ v[2] ^ v[10]
+		h[3] = h[3] ^ v[3] ^ v[11]
+		h[4] = h[4] ^ v[4] ^ v[12]
+		h[5] = h[5] ^ v[5] ^ v[13]
+		h[6] = h[6] ^ v[6] ^ v[14]
+		h[7] = h[7] ^ v[7] ^ v[15]
 	}
 }
 
@@ -909,11 +342,14 @@ unsafe fun Blake2bHash64Words(inWords: *U64, outWords: *U64, outLen: I64) {
 	// SAFETY: Caller guarantees `inWords` and `outWords` each point to 8 `U64` words.
 	unsafe {
 		let mp = m.AsPtr()
-		var i: I64 = 0
-		for i < 8 {
-			mp[i] = inWords[i]
-			i += 1
-		}
+		mp[0] = inWords[0]
+		mp[1] = inWords[1]
+		mp[2] = inWords[2]
+		mp[3] = inWords[3]
+		mp[4] = inWords[4]
+		mp[5] = inWords[5]
+		mp[6] = inWords[6]
+		mp[7] = inWords[7]
 		outWords[0] = BLAKE2B_IV0 ^ 0x01010000u64 ^ (outLen as U64)
 		outWords[1] = BLAKE2B_IV1
 		outWords[2] = BLAKE2B_IV2
@@ -954,15 +390,12 @@ fun NewKeyedUnchecked(key: Slice[U8], outLen: I64) -> Blake2bHasher {
 	var buf: Array[U8, 128] = unsafe mem.Uninit[Array[U8, 128]]()
 	var bufLen: I64 = 0
 	if keyLen > 0 {
-		var i: I64 = 0
-		for i < 128 {
-			buf[i] = 0u8
-			i += 1
-		}
-		i = 0
-		for i < keyLen {
-			buf[i] = key[i]
-			i += 1
+		buf = Array.Zero()
+		fixed (key) {
+			// SAFETY: `key` is pinned by `fixed` and `0 < keyLen <= 64 < 128`.
+			unsafe {
+				mem.Copy(buf.AsPtr(), key.AsPtr(), keyLen)
+			}
 		}
 		bufLen = 128
 	}
@@ -998,6 +431,7 @@ def Blake2bHasher {
 	}
 
 	@NoGC
+	@Inline
 	fun IncrementCounter(var self, inc: U64) {
 		self.t0 = self.t0 + inc
 		if self.t0 < inc {
@@ -1007,38 +441,24 @@ def Blake2bHasher {
 
 	@NoGC
 	unsafe fun CompressPtr(var self, p: *U8, isFinal: Bool) {
+		// SAFETY: POD 16-word stack array; all 16 words are initialized by `LoadBlock16WordsLE` before read.
 		let m: Array[U64, 16] = unsafe mem.Uninit[Array[U64, 16]]()
-		let hCopy: Array[U64, 8] = unsafe mem.Uninit[Array[U64, 8]]()
-		// SAFETY: Caller guarantees `p` has 128 readable bytes; `m` and `hCopy` are fixed stack arrays.
-		unsafe {
-			let mp = m.AsPtr()
-			var i: I64 = 0
-			for i < 16 {
-				mp[i] = LoadU64LEPtr(p, i << 3)
-				i += 1
-			}
-			let hp = hCopy.AsPtr()
-			i = 0
-			for i < 8 {
-				hp[i] = self.h[i]
-				i += 1
-			}
-			Blake2bCompressWords(hp, mp, self.t0, self.t1, isFinal)
-			i = 0
-			for i < 8 {
-				self.h[i] = hp[i]
-				i += 1
+		fixed (self) {
+			// SAFETY: Caller guarantees `p` has 128 readable bytes; `m` (16 words) is stack-allocated and `self` is pinned by `fixed`.
+			unsafe {
+				let mp = m.AsPtr()
+				LoadBlock16WordsLE(p, mp)
+				Blake2bCompressWords(self.h.AsPtr(), mp, self.t0, self.t1, isFinal)
 			}
 		}
 	}
 
 	@NoGC
 	fun Compress(var self, isFinal: Bool) {
-		let bufSlice = self.buf.AsSlice()
-		fixed (bufSlice) {
-			// SAFETY: `self.buf` is a 128-byte array pinned by `fixed`.
+		fixed (self) {
+			// SAFETY: `self` is pinned by `fixed`; `self.buf` is a 128-byte fixed array.
 			unsafe {
-				self.CompressPtr(bufSlice.AsPtr(), isFinal)
+				self.CompressPtr(self.buf.AsPtr(), isFinal)
 			}
 		}
 	}
@@ -1070,47 +490,43 @@ def Blake2bHasher {
 		}
 		var off: I64 = 0
 		fixed (data) {
-			// SAFETY: `data` is pinned by `fixed`; all pointer offsets use overflow-safe subtraction bounds `n - off`.
-			unsafe {
-				let dp = data.AsPtr()
-				// If buffer already has partial data, fill it first.
-				if self.bufLen > 0 {
-					if self.bufLen == 128 {
-						self.IncrementCounter(128u64)
-						self.Compress(false)
-						self.bufLen = 0
-					} else {
-						let avail = 128 - self.bufLen
-						let rem = n - off
-						let take = if rem < avail { rem } else { avail }
-						var j: I64 = 0
-						for j < take {
-							self.buf[self.bufLen + j] = dp[off + j]
-							j += 1
-						}
-						self.bufLen += take
-						off += take
-						if self.bufLen == 128 && n - off > 0 {
+			fixed (self) {
+				// SAFETY: `data` and `self` are pinned by `fixed`; all pointer offsets use overflow-safe subtraction bounds `n - off`.
+				unsafe {
+					let dp = data.AsPtr()
+					let bp = self.buf.AsPtr()
+					if self.bufLen > 0 {
+						if self.bufLen == 128 {
 							self.IncrementCounter(128u64)
-							self.Compress(false)
+							self.CompressPtr(bp, false)
 							self.bufLen = 0
+						} else {
+							let avail = 128 - self.bufLen
+							let rem = n - off
+							let take = if rem < avail { rem } else { avail }
+							mem.Copy(bp + self.bufLen, dp + off, take)
+							self.bufLen += take
+							off += take
+							if self.bufLen == 128 && n - off > 0 {
+								self.IncrementCounter(128u64)
+								self.CompressPtr(bp, false)
+								self.bufLen = 0
+							}
 						}
 					}
+					// Zero-copy full-block compression while strictly > 128 bytes remain (preserve final block).
+					for n - off > 128 {
+						self.IncrementCounter(128u64)
+						self.CompressPtr(dp + off, false)
+						off += 128
+					}
+					// Buffer remaining 1..128 bytes.
+					let tail = n - off
+					if tail > 0 {
+						mem.Copy(bp + self.bufLen, dp + off, tail)
+						self.bufLen += tail
+					}
 				}
-				// Zero-copy full-block compression while strictly > 128 bytes remain (preserve final block).
-				for n - off > 128 {
-					self.IncrementCounter(128u64)
-					self.CompressPtr(dp + off, false)
-					off += 128
-				}
-				// Buffer remaining 1..128 bytes.
-				let tail = n - off
-				var j: I64 = 0
-				for j < tail {
-					self.buf[self.bufLen + j] = dp[off + j]
-					j += 1
-				}
-				self.bufLen += tail
 			}
 		}
 	}
@@ -1148,16 +564,19 @@ def Blake2bHasher {
 		self.Compress(true)
 		// SAFETY: Caller guarantees `outWords` points to 8 writable `U64` words.
 		unsafe {
-			var w: I64 = 0
-			for w < 8 {
-				outWords[w] = self.h[w]
-				w += 1
-			}
+			outWords[0] = self.h[0]
+			outWords[1] = self.h[1]
+			outWords[2] = self.h[2]
+			outWords[3] = self.h[3]
+			outWords[4] = self.h[4]
+			outWords[5] = self.h[5]
+			outWords[6] = self.h[6]
+			outWords[7] = self.h[7]
 		}
 	}
 
 	@NoGC
-	fun FinalizeInto(var self, var out: Array[U8, 64]) {
+	unsafe fun FinalizeIntoPtr(var self, op: *U8) {
 		self.IncrementCounter(self.bufLen as U64)
 		var i = self.bufLen
 		for i < 128 {
@@ -1167,9 +586,8 @@ def Blake2bHasher {
 		self.Compress(true)
 
 		let fullWords = self.outLen >> 3
-		// SAFETY: `out` is a fixed 64-byte stack array; `fullWords <= 8`.
+		// SAFETY: Caller guarantees `op[0..self.outLen]` is valid and writable; `fullWords <= 8`.
 		unsafe {
-			let op = out.AsPtr()
 			var w: I64 = 0
 			for w < fullWords {
 				StoreU64LEPtr(op, w << 3, self.h[w])
@@ -1185,15 +603,79 @@ def Blake2bHasher {
 		}
 	}
 
+	@NoGC
+	fun FinalizeInto(var self, var out: Array[U8, 64]) {
+		// SAFETY: `out` is a fixed 64-byte stack array and `self.outLen <= 64`.
+		unsafe {
+			self.FinalizeIntoPtr(out.AsPtr())
+		}
+	}
+
+	/// Finalizes the hash directly into caller-provided `out` slice (`out.Len() == outLen`, zero heap allocs).
+	@NoGC
+	pub fun FinalizeIntoSlice(var self, out: Slice[U8]) -> Unit ! Argon2Error {
+		if out.Len() != self.outLen {
+			return .Err(.InvalidParams("blake2b: output buffer length must match hasher outLen"))
+		}
+		fixed (out) {
+			// SAFETY: `out` is pinned by `fixed` and `out.Len() == self.outLen`.
+			unsafe {
+				self.FinalizeIntoPtr(out.AsPtr())
+			}
+		}
+		.Ok(.())
+	}
+
 	/// Finalizes the hash and returns the digest bytes of length `outLen`.
 	pub fun Finalize(var self) -> List[U8] {
-		// SAFETY: POD byte array fully populated by FinalizeInto before any byte is read.
-		var digest: Array[U8, 64] = unsafe mem.Uninit[Array[U8, 64]]()
-		self.FinalizeInto(var digest)
 		let out = List[U8].WithCapacity(self.outLen)
-		out.AppendSlice(digest.AsSlice()[0..self.outLen])
+		// SAFETY: `WithCapacity(self.outLen)` reserves backing storage; `FinalizeIntoPtr` writes all `self.outLen` bytes.
+		unsafe {
+			out.SetLen(self.outLen)
+			fixed (out) {
+				self.FinalizeIntoPtr(out.AsPtr())
+			}
+		}
 		out
 	}
+
+	/// Securely overwrites internal state and block buffer with zeros using volatile stores.
+	@NoGC
+	pub fun Zeroize(var self) {
+		crypto.Zeroize(self.buf.AsSlice())
+		fixed (self) {
+			// SAFETY: `self` is pinned by `fixed`; `self.h` is an 8-word fixed array; volatile stores prevent DSE.
+			unsafe {
+				let hp = self.h.AsPtr()
+				var i: I64 = 0
+				for i < 8 {
+					mem.VolatileWrite[U64](hp + i, 0u64)
+					i += 1
+				}
+			}
+		}
+		self.t0 = 0u64
+		self.t1 = 0u64
+		self.bufLen = 0
+	}
+}
+
+/// Computes an unkeyed BLAKE2b digest of `data` directly into `out` (`1 <= out.Len() <= 64`, zero heap allocs).
+@NoGC
+pub fun Blake2bInto(data: Slice[U8], out: Slice[U8]) -> Unit ! Argon2Error {
+	let outLen = out.Len()
+	if outLen < 1 || outLen > 64 {
+		return .Err(.InvalidParams("blake2b: output length must be in 1..64"))
+	}
+	var h = NewKeyedUnchecked(b"", outLen)
+	h.UpdateSlice(data)
+	fixed (out) {
+		// SAFETY: `out` is pinned by `fixed` and `1 <= out.Len() == outLen <= 64`.
+		unsafe {
+			h.FinalizeIntoPtr(out.AsPtr())
+		}
+	}
+	.Ok(.())
 }
 
 /// Computes an unkeyed BLAKE2b digest of `data` with length `outLen` (`1 <= outLen <= 64`).
@@ -1222,7 +704,9 @@ pub fun Blake2bKeyed(data: List[U8], key: List[U8], outLen: I64) -> List[U8] ! A
 	}
 	var h = NewKeyedUnchecked(key.AsSlice(), outLen)
 	h.Update(data)
-	.Ok(h.Finalize())
+	let res = h.Finalize()
+	h.Zeroize()
+	.Ok(res)
 }
 
 /// Computes the RFC 9106 variable-length hash function `H'(data, outLen)` (`1 <= outLen <= 0xFFFFFFFF`).
@@ -1238,20 +722,20 @@ unsafe fun Blake2bLong1024IntoWords(data: Slice[U8], dstWords: *U64) {
 	h.UpdateU32LE(1024u32)
 	h.UpdateSlice(data)
 
+	// SAFETY: POD 8-word stack arrays; `cur` is initialized by `FinalizeWords` and `next` by `Blake2b64Words` before read.
 	let cur: Array[U64, 8] = unsafe mem.Uninit[Array[U64, 8]]()
 	let next: Array[U64, 8] = unsafe mem.Uninit[Array[U64, 8]]()
 	// SAFETY: Caller guarantees `dstWords` has 128 writable `U64` words; `cur` and `next` have 8 `U64` words.
 	unsafe {
-		let cp = cur.AsPtr()
-		let np = next.AsPtr()
+		var cp = cur.AsPtr()
+		var np = next.AsPtr()
 		h.FinalizeWords(cp)
-		var outIdx: I64 = 0
 		dstWords[0] = cp[0]
 		dstWords[1] = cp[1]
 		dstWords[2] = cp[2]
 		dstWords[3] = cp[3]
-		outIdx = 4
 
+		var outIdx: I64 = 4
 		var i: I64 = 2
 		for i <= 30 {
 			Blake2bHash64Words(cp, np, 64)
@@ -1260,39 +744,42 @@ unsafe fun Blake2bLong1024IntoWords(data: Slice[U8], dstWords: *U64) {
 			dstWords[outIdx + 2] = np[2]
 			dstWords[outIdx + 3] = np[3]
 			outIdx += 4
-			// Swap cur <- next
-			var w: I64 = 0
-			for w < 8 {
-				cp[w] = np[w]
-				w += 1
-			}
+			let tmp = cp
+			cp = np
+			np = tmp
 			i += 1
 		}
 		// Final 64 bytes (8 U64 words)
 		Blake2bHash64Words(cp, np, 64)
-		var w: I64 = 0
-		for w < 8 {
-			dstWords[outIdx + w] = np[w]
-			w += 1
-		}
+		dstWords[outIdx + 0] = np[0]
+		dstWords[outIdx + 1] = np[1]
+		dstWords[outIdx + 2] = np[2]
+		dstWords[outIdx + 3] = np[3]
+		dstWords[outIdx + 4] = np[4]
+		dstWords[outIdx + 5] = np[5]
+		dstWords[outIdx + 6] = np[6]
+		dstWords[outIdx + 7] = np[7]
 	}
 }
 
-/// Computes RFC 9106 `H'(data, outLen)` directly from a read-only slice (zero-copy input, word-chained loop).
-fun Blake2bLongSlice(data: Slice[U8], outLen: I64) -> List[U8] ! Argon2Error {
+/// Computes RFC 9106 `H'(data, out.Len())` directly into `out` (`1 <= out.Len() <= 0xFFFFFFFF`, zero heap allocs).
+@NoGC
+pub fun Blake2bLongInto(data: Slice[U8], out: Slice[U8]) -> Unit ! Argon2Error {
+	let outLen = out.Len()
 	if outLen < 1 || outLen > 0xFFFFFFFF as I64 {
 		return .Err(.InvalidParams("blake2b_long: output length must be in 1..4294967295"))
 	}
-	let out = List[U8].WithCapacity(outLen)
 	if outLen <= 64 {
 		var h = NewKeyedUnchecked(b"", outLen)
 		h.UpdateU32LE(outLen as U32)
 		h.UpdateSlice(data)
-		// SAFETY: POD byte array fully populated by FinalizeInto before any byte is read.
-		var digest: Array[U8, 64] = unsafe mem.Uninit[Array[U8, 64]]()
-		h.FinalizeInto(var digest)
-		out.AppendSlice(digest.AsSlice()[0..outLen])
-		return .Ok(out)
+		fixed (out) {
+			// SAFETY: `out` is pinned by `fixed` and `1 <= out.Len() == outLen <= 64`.
+			unsafe {
+				h.FinalizeIntoPtr(out.AsPtr())
+			}
+		}
+		return .Ok(.())
 	}
 
 	let r = (outLen + 31) / 32 - 2
@@ -1300,15 +787,14 @@ fun Blake2bLongSlice(data: Slice[U8], outLen: I64) -> List[U8] ! Argon2Error {
 	h.UpdateU32LE(outLen as U32)
 	h.UpdateSlice(data)
 
-	// SAFETY: `WithCapacity(outLen)` reserves `outLen` bytes; loop writes every byte `0..outLen` before returning.
-	unsafe {
-		out.SetLen(outLen)
-		fixed (out) {
+	fixed (out) {
+		// SAFETY: `out` is pinned by `fixed` with `outLen == out.Len() > 64`; loop writes exact range `0..outLen`.
+		unsafe {
 			let op = out.AsPtr()
 			let cur: Array[U64, 8] = mem.Uninit[Array[U64, 8]]()
 			let next: Array[U64, 8] = mem.Uninit[Array[U64, 8]]()
-			let cp = cur.AsPtr()
-			let np = next.AsPtr()
+			var cp = cur.AsPtr()
+			var np = next.AsPtr()
 			h.FinalizeWords(cp)
 			StoreU64LEPtr(op, 0, cp[0])
 			StoreU64LEPtr(op, 8, cp[1])
@@ -1324,11 +810,9 @@ fun Blake2bLongSlice(data: Slice[U8], outLen: I64) -> List[U8] ! Argon2Error {
 				StoreU64LEPtr(op, pos + 16, np[2])
 				StoreU64LEPtr(op, pos + 24, np[3])
 				pos += 32
-				var w: I64 = 0
-				for w < 8 {
-					cp[w] = np[w]
-					w += 1
-				}
+				let tmp = cp
+				cp = np
+				np = tmp
 				i += 1
 			}
 
@@ -1350,5 +834,19 @@ fun Blake2bLongSlice(data: Slice[U8], outLen: I64) -> List[U8] ! Argon2Error {
 		}
 	}
 
+	.Ok(.())
+}
+
+/// Computes RFC 9106 `H'(data, outLen)` directly from a read-only slice (zero-copy input, word-chained loop).
+fun Blake2bLongSlice(data: Slice[U8], outLen: I64) -> List[U8] ! Argon2Error {
+	if outLen < 1 || outLen > 0xFFFFFFFF as I64 {
+		return .Err(.InvalidParams("blake2b_long: output length must be in 1..4294967295"))
+	}
+	let out = List[U8].WithCapacity(outLen)
+	// SAFETY: `WithCapacity(outLen)` reserves `outLen` bytes; `Blake2bLongInto` writes every byte `0..outLen`.
+	unsafe {
+		out.SetLen(outLen)
+	}
+	try Blake2bLongInto(data, out.AsSlice())
 	.Ok(out)
 }

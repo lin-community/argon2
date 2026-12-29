@@ -692,3 +692,108 @@ fun TestCrossVerifiedPhcVectorsExtendedTagAndDosGuards(t: ^testing.Test) {
 		zi += 1
 	}
 }
+
+@Test
+fun TestZeroAllocIntoApisAndHasherZeroize(t: ^testing.Test) {
+	// 1. Blake2bInto parity across boundary input sizes and digest lengths + error checks
+	let emptyOut: Array[U8, 0] = Array.Zero()
+	_ = t.AssertErr(Blake2bInto(b"abc", emptyOut.AsSlice()))
+	let overOut: Array[U8, 65] = Array.Zero()
+	_ = t.AssertErr(Blake2bInto(b"abc", overOut.AsSlice()))
+
+	for n in [0, 1, 127, 128, 129, 256, 1024] {
+		let input = List[U8].WithCapacity(n)
+		var i: I64 = 0
+		for i < n {
+			input.Push((i * 53 + 11 & 0xFF) as U8)
+			i += 1
+		}
+		let out32: Array[U8, 32] = Array.Zero()
+		t.AssertOk(Blake2bInto(input.AsSlice(), out32.AsSlice()))
+		let exp32 = MustBytes(t, Blake2b(input, 32))
+		t.Assert(ConstantTimeEqualSlices(out32.AsSlice(), exp32.AsSlice()))
+
+		let out64: Array[U8, 64] = Array.Zero()
+		t.AssertOk(Blake2bInto(input.AsSlice(), out64.AsSlice()))
+		let exp64 = MustBytes(t, Blake2b(input, 64))
+		t.Assert(ConstantTimeEqualSlices(out64.AsSlice(), exp64.AsSlice()))
+	}
+
+	// 2. Blake2bHasher.FinalizeIntoSlice + Zeroize
+	var h = t.AssertOk(Blake2bHasher.New(32))
+	h.UpdateSlice(b"hello argon2 world")
+	let wrongBuf: Array[U8, 16] = Array.Zero()
+	_ = t.AssertErr(h.FinalizeIntoSlice(wrongBuf.AsSlice()))
+	let hOut: Array[U8, 32] = Array.Zero()
+	t.AssertOk(h.FinalizeIntoSlice(hOut.AsSlice()))
+	let expHello = MustBytes(t, Blake2b(StringToBytes("hello argon2 world"), 32))
+	t.Assert(ConstantTimeEqualSlices(hOut.AsSlice(), expHello.AsSlice()))
+	h.Zeroize()
+	t.Equal(h.t0, 0u64)
+	t.Equal(h.t1, 0u64)
+	t.Equal(h.bufLen, 0)
+	var hi: I64 = 0
+	for hi < 8 {
+		t.Equal(h.h[hi], 0u64)
+		hi += 1
+	}
+	var bi: I64 = 0
+	for bi < 128 {
+		t.Equal(h.buf[bi], 0u8)
+		bi += 1
+	}
+
+	// 3. Blake2bLongInto parity across <=64 and >64 lengths + error check
+	_ = t.AssertErr(Blake2bLongInto(b"seed", emptyOut.AsSlice()))
+	let seed = StringToBytes("argon2-h-prime-seed-bytes-0123456789")
+	for outLen in [4, 32, 64, 65, 96, 128, 1024] {
+		let got = List[U8].WithCapacity(outLen)
+		var k: I64 = 0
+		for k < outLen {
+			got.Push(0u8)
+			k += 1
+		}
+		t.AssertOk(Blake2bLongInto(seed.AsSlice(), got.AsSlice()))
+		let exp = MustBytes(t, Blake2bLong(seed, outLen))
+		t.Assert(ConstantTimeEqual(got, exp))
+	}
+
+	// 4. HashRawInto & HashRawWithOptionsInto parity + length mismatch rejection
+	let pw = b"correct horse battery staple"
+	let salt = b"0123456789abcdef"
+	let secret = b"pepper-key"
+	let ad = b"context-v1"
+	for v in [Variant.Argon2id, Variant.Argon2i, Variant.Argon2d] {
+		let p1 = Params.New(v, 64u32, 2u32, 2u32, 32u32)
+		let tag: Array[U8, 32] = Array.Zero()
+		t.AssertOk(HashRawInto(pw, salt, p1, tag.AsSlice()))
+		let exp1 = MustBytes(
+			t,
+			HashRaw(StringToBytes("correct horse battery staple"), StringToBytes("0123456789abcdef"), p1),
+		)
+		t.Assert(ConstantTimeEqualSlices(tag.AsSlice(), exp1.AsSlice()))
+
+		let optTag: Array[U8, 32] = Array.Zero()
+		t.AssertOk(HashRawWithOptionsInto(pw, salt, secret, ad, p1, optTag.AsSlice()))
+		let expOpt = MustBytes(t, HashRawWithOptions(
+			StringToBytes("correct horse battery staple"),
+			StringToBytes("0123456789abcdef"),
+			StringToBytes("pepper-key"),
+			StringToBytes("context-v1"),
+			p1,
+		))
+		t.Assert(ConstantTimeEqualSlices(optTag.AsSlice(), expOpt.AsSlice()))
+
+		// Mismatched output slice length must fail cleanly
+		_ = t.AssertErr(HashRawInto(pw, salt, p1, wrongBuf.AsSlice()))
+		_ = t.AssertErr(HashRawWithOptionsInto(pw, salt, secret, ad, p1, wrongBuf.AsSlice()))
+
+		// ZeroizeSlice clears caller buffer in place
+		ZeroizeSlice(tag.AsSlice())
+		var ti: I64 = 0
+		for ti < 32 {
+			t.Equal(tag[ti], 0u8)
+			ti += 1
+		}
+	}
+}

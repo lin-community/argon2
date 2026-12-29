@@ -30,6 +30,18 @@ fun BenchBlake2b1KB(b: ^testing.Bench) {
 }
 
 @Bench
+fun BenchBlake2bInto1KB(b: ^testing.Bench) {
+	let data = BenchPatternBytes(1024)
+	let sl = data.AsSlice()
+	let out: Array[U8, 32] = Array.Zero()
+	b.SetBytes(1024)
+	b.Iter { =>
+		_ = Blake2bInto(sl, out.AsSlice())
+		b.Keep(out[0])
+	}
+}
+
+@Bench
 fun BenchBlake2bHasher1KB(b: ^testing.Bench) {
 	let data = BenchPatternBytes(1024)
 	let chunk = data[0..64]
@@ -57,6 +69,18 @@ fun BenchBlake2bLong1024(b: ^testing.Bench) {
 	b.Iter { =>
 		let out = BenchMustBytes(Blake2bLong(data, 1024))
 		b.Keep(out)
+	}
+}
+
+@Bench
+fun BenchBlake2bLong1024Into(b: ^testing.Bench) {
+	let data = BenchPatternBytes(72)
+	let sl = data.AsSlice()
+	let out: Array[U8, 1024] = Array.Zero()
+	b.SetBytes(1024)
+	b.Iter { =>
+		_ = Blake2bLongInto(sl, out.AsSlice())
+		b.Keep(out[0])
 	}
 }
 
