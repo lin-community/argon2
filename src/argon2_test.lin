@@ -634,3 +634,61 @@ fun TestMultiLaneParallelParityAndLargeBlake2bStreaming(t: ^testing.Test) {
 		}
 	}
 }
+
+@Test
+fun TestCrossVerifiedPhcVectorsExtendedTagAndDosGuards(t: ^testing.Test) {
+	// Cross-verified against independent Python RFC 9106 reference implementation
+	// password = "password", salt = "somesalt", m = 256, t = 2, p = 1, tagLen = 32
+	let phcD = "$argon2d$v=19$m=256,t=2,p=1$c29tZXNhbHQ$JcTui6RIBUtJ78gE5Hi52CO+H5vS6Z9R1uxAB6OhUB8"
+	let phcI = "$argon2i$v=19$m=256,t=2,p=1$c29tZXNhbHQ$iekCn0Y3spW+sCcFanM2xBT63UP2sghkUoHLIUpWRS8"
+	let phcId = "$argon2id$v=19$m=256,t=2,p=1$c29tZXNhbHQ$nf65EOgLrQMR/uIPnA4rEsF5h7TKyQwu9U1bMCHGi/4"
+
+	let salt = StringToBytes("somesalt")
+	t.Equal(
+		MustString(t, HashPasswordWithSalt("password", salt, Params.New(.Argon2d, 256u32, 2u32, 1u32, 32u32))),
+		phcD,
+	)
+	t.Equal(
+		MustString(t, HashPasswordWithSalt("password", salt, Params.New(.Argon2i, 256u32, 2u32, 1u32, 32u32))),
+		phcI,
+	)
+	t.Equal(
+		MustString(t, HashPasswordWithSalt("password", salt, Params.New(.Argon2id, 256u32, 2u32, 1u32, 32u32))),
+		phcId,
+	)
+
+	for phc in [phcD, phcI, phcId] {
+		t.Assert(t.AssertOk(VerifyPassword("password", phc)))
+		t.Assert(!t.AssertOk(VerifyPassword("Password", phc)))
+		t.Assert(t.AssertOk(VerifyPasswordWithLimits("password", phc, 512u32, 4u32, 4u32)))
+		// Tighter caller memory/iteration limit rejects untrusted PHC before allocating
+		_ = t.AssertErr(VerifyPasswordWithLimits("password", phc, 128u32, 4u32, 4u32))
+		_ = t.AssertErr(VerifyPasswordWithLimits("password", phc, 512u32, 1u32, 4u32))
+	}
+
+	// Extended 80-byte output tag (> 64 bytes -> exercises multi-block H' finalization) + zero-copy Slice API parity
+	let extParams = Params.New(.Argon2id, 64u32, 2u32, 2u32, 80u32)
+	let tagSlice = MustBytes(t, DeriveKeySlice(b"password", b"somesalt", extParams))
+	t.Equal(
+		BytesToHex(tagSlice),
+		"780307769c0246431a5d001c10e7037de3909a8c2694d989d1f98c2493d4f711e8946db8943c940d236f30586dd1485eb04fd4dce9f43d7d7a58e20727b18893879bf6d3eb93c3f7100deb05ca2b54d1",
+	)
+	let tagList = MustBytes(t, DeriveKey(StringToBytes("password"), salt, extParams))
+	t.Assert(ConstantTimeEqual(tagSlice, tagList))
+
+	// Thread-bomb DoS guard: p > MAX_PARALLELISM (255) rejected in Params.Validate & DecodePHC
+	let hugeP = Params.New(.Argon2id, 4096u32, 1u32, MAX_PARALLELISM + 1u32, 32u32)
+	_ = t.AssertErr(hugeP.Validate())
+	let hugePPhc = "$argon2id$v=19$m=4096,t=1,p=256$c29tZXNhbHQ$YWJjZGVm"
+	_ = t.AssertErr(DecodePHC(hugePPhc))
+
+	// PhcHash.Zeroize clears decoded hash buffer in place
+	let dec = t.AssertOk(DecodePHC(phcId))
+	t.Equal(dec.hash.Len(), 32)
+	dec.Zeroize()
+	var zi: I64 = 0
+	for zi < dec.hash.Len() {
+		t.Equal(dec.hash[zi], 0u8)
+		zi += 1
+	}
+}

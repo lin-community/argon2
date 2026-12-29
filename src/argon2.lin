@@ -1,5 +1,6 @@
 //! Pure-Lin RFC 9106 Argon2id / Argon2i / Argon2d password hashing and key derivation library.
 
+import std.crypto
 import std.rand
 import std.sync
 import core.mem
@@ -15,6 +16,8 @@ const ARGON2_BLOCK_U64S: I64 = 128
 pub const MAX_MEMORY_KIB: U32 = 1048576 as U32
 /// Maximum iteration count (`t`) accepted by `Params.Validate`.
 pub const MAX_ITERATIONS: U32 = 4096 as U32
+/// Maximum parallelism (`p`) accepted by `Params.Validate` (guards against thread-bomb DoS).
+pub const MAX_PARALLELISM: U32 = 255 as U32
 /// Maximum output tag length in bytes accepted by `Params.Validate`.
 pub const MAX_TAG_LEN: U32 = 1024 as U32
 /// Maximum salt length in bytes accepted by `Params.Validate`.
@@ -126,8 +129,8 @@ def Params {
 		let t = self.iterations as U64
 		let tagLen = self.tagLen as U64
 		let saltLen = self.saltLen as U64
-		if p < 1 as U64 || p > 0xFFFFFF as U64 {
-			return .Err(.InvalidParams("argon2: parallelism must be in 1..16777215"))
+		if p < 1 as U64 || p > MAX_PARALLELISM as U64 {
+			return .Err(.InvalidParams("argon2: parallelism must be in 1..255"))
 		}
 		if t < 1 as U64 || t > MAX_ITERATIONS as U64 {
 			return .Err(.InvalidParams("argon2: iterations must be in 1..4096"))
@@ -160,18 +163,26 @@ pub fun StringToBytes(s: String) -> List[U8] {
 	out
 }
 
-/// Overwrites every byte of `data` with `0` in place (best-effort secret wiping).
+/// Securely overwrites every byte of `data` with `0` using volatile stores
+/// so the compiler cannot elide clearing sensitive key/password material.
+@NoGC
+pub fun ZeroizeSlice(data: Slice[U8]) {
+	crypto.Zeroize(data)
+}
+
+/// Securely overwrites every byte of `data` with `0` in place using volatile stores.
 @NoGC
 pub fun ZeroizeBytes(data: List[U8]) {
-	let n = data.Len()
-	if n <= 0 {
-		return
-	}
-	fixed (data) {
-		// SAFETY: data is pinned by fixed and has length n > 0; mem.Zero clears exactly n bytes.
-		let p64 = unsafe data.AsPtr()
-		let p = p64 as *U8
-		unsafe mem.Zero(p, n)
+	crypto.Zeroize(data.AsSlice())
+}
+
+@NoGC
+@Unsafe
+fun ZeroizeU64Ptr(ptr: *U64, count: I64) {
+	var i: I64 = 0
+	for i < count {
+		mem.VolatileWrite[U64](ptr + i, 0u64)
+		i += 1
 	}
 }
 
@@ -182,10 +193,9 @@ fun ZeroizeU64(data: List[U64]) {
 		return
 	}
 	fixed (data) {
-		// SAFETY: data is pinned by fixed and has n > 0 U64 elements; mem.Zero clears exactly n * 8 bytes.
-		let p64 = unsafe data.AsPtr()
-		let p = p64 as *U8
-		unsafe mem.Zero(p, n * 8)
+		// SAFETY: data is pinned by fixed and has n > 0 U64 elements; volatile stores prevent DSE.
+		let p = unsafe data.AsPtr()
+		unsafe ZeroizeU64Ptr(p, n)
 	}
 }
 
@@ -578,6 +588,7 @@ fun InitLanes(memPtr: *U64, h0: Array[U8, 64], lanes: I64, laneLength: I64) {
 
 		lane += 1
 	}
+	crypto.Zeroize(seed0.AsSlice())
 }
 
 /// Fills a single `(pass, slice, lane)` segment per RFC 9106 §3.2.
@@ -721,6 +732,8 @@ fun FillLaneSlice(
 									zLocal.AsPtr(),
 									var zeroLocal,
 								)
+								ZeroizeU64Ptr(rLocal.AsPtr(), ARGON2_BLOCK_U64S)
+								ZeroizeU64Ptr(zLocal.AsPtr(), ARGON2_BLOCK_U64S)
 							}
 							w.Done()
 						}
@@ -834,12 +847,14 @@ fun FinalizeLanes(memPtr: *U64, lanes: I64, laneLength: I64, var finalBlock: Arr
 	}
 }
 
-/// Computes raw Argon2 output bytes with optional secret key `K` and associated data `X` (RFC 9106).
-pub fun HashRawWithOptions(
-	password: List[U8],
-	salt: List[U8],
-	secret: List[U8],
-	associatedData: List[U8],
+/// Computes raw Argon2 output bytes directly from `Slice[U8]` inputs with optional
+/// secret key `K` and associated data `X` (RFC 9106). All internal secret buffers are
+/// securely zeroized via volatile stores before returning.
+pub fun HashRawWithOptionsSlice(
+	password: Slice[U8],
+	salt: Slice[U8],
+	secret: Slice[U8],
+	associatedData: Slice[U8],
 	params: Params,
 ) -> List[U8] ! Argon2Error {
 	try params.Validate()
@@ -865,13 +880,13 @@ pub fun HashRawWithOptions(
 	h0Hasher.UpdateU32LE(ARGON2_VERSION)
 	h0Hasher.UpdateU32LE(params.variant.TypeCode())
 	h0Hasher.UpdateU32LE(password.Len() as U32)
-	h0Hasher.Update(password)
+	h0Hasher.UpdateSlice(password)
 	h0Hasher.UpdateU32LE(salt.Len() as U32)
-	h0Hasher.Update(salt)
+	h0Hasher.UpdateSlice(salt)
 	h0Hasher.UpdateU32LE(secret.Len() as U32)
-	h0Hasher.Update(secret)
+	h0Hasher.UpdateSlice(secret)
 	h0Hasher.UpdateU32LE(associatedData.Len() as U32)
-	h0Hasher.Update(associatedData)
+	h0Hasher.UpdateSlice(associatedData)
 	// SAFETY: POD byte array fully overwritten by h0Hasher.FinalizeInto before any byte is read.
 	var h0: Array[U8, 64] = unsafe mem.Uninit[Array[U8, 64]]()
 	h0Hasher.FinalizeInto(var h0)
@@ -879,7 +894,7 @@ pub fun HashRawWithOptions(
 	// Allocate memory matrix: memoryBlocks * 128 U64 words (single reservation, no growth copies)
 	let totalWords = memoryBlocks * ARGON2_BLOCK_U64S
 	let matrix = List[U64].WithCapacity(totalWords)
-	// SAFETY: WithCapacity(totalWords) reserves backing storage; SetLen + ZeroizeU64 initialize all words before read.
+	// SAFETY: WithCapacity(totalWords) reserves backing storage; SetLen + InitLanes initialize all words before read.
 	unsafe {
 		matrix.SetLen(totalWords)
 	}
@@ -902,6 +917,7 @@ pub fun HashRawWithOptions(
 		// SAFETY: matrix is pinned by fixed for the duration of InitLanes and fill loops.
 		let memPtr = unsafe matrix.AsPtr()
 		InitLanes(memPtr, h0, lanes, laneLength)
+		crypto.Zeroize(h0.AsSlice())
 		FillMatrix(
 			memPtr,
 			params,
@@ -918,21 +934,46 @@ pub fun HashRawWithOptions(
 	}
 	// SAFETY: `finalBytes` is a 1024-byte stack array; all 128 words are written in little-endian order.
 	unsafe {
+		ZeroizeU64Ptr(rScratchPtr, ARGON2_BLOCK_U64S)
+		ZeroizeU64Ptr(zScratchPtr, ARGON2_BLOCK_U64S)
 		let fbp = finalBytes.AsPtr()
 		var fi: I64 = 0
 		for fi < 128 {
 			StoreU64LEPtr(fbp, fi << 3, finalBlock[fi])
 			fi += 1
 		}
+		ZeroizeU64Ptr(finalBlock.AsPtr(), ARGON2_BLOCK_U64S)
 	}
 
-	Blake2bLongSlice(finalBytes.AsSlice(), tagLen)
+	let tagRes = Blake2bLongSlice(finalBytes.AsSlice(), tagLen)
+	crypto.Zeroize(finalBytes.AsSlice())
+	tagRes
+}
+
+/// Computes raw Argon2 output bytes with optional secret key `K` and associated data `X` (RFC 9106).
+pub fun HashRawWithOptions(
+	password: List[U8],
+	salt: List[U8],
+	secret: List[U8],
+	associatedData: List[U8],
+	params: Params,
+) -> List[U8] ! Argon2Error {
+	HashRawWithOptionsSlice(password.AsSlice(), salt.AsSlice(), secret.AsSlice(), associatedData.AsSlice(), params)
+}
+
+/// Computes raw Argon2 hash bytes directly from `Slice[U8]` inputs using `params`.
+pub fun HashRawSlice(password: Slice[U8], salt: Slice[U8], params: Params) -> List[U8] ! Argon2Error {
+	HashRawWithOptionsSlice(password, salt, b"", b"", params)
+}
+
+/// Derives a cryptographic key directly from `Slice[U8]` inputs using Argon2 (alias for `HashRawSlice`).
+pub fun DeriveKeySlice(password: Slice[U8], salt: Slice[U8], params: Params) -> List[U8] ! Argon2Error {
+	HashRawSlice(password, salt, params)
 }
 
 /// Computes raw Argon2 hash bytes for `password` and `salt` using `params`.
 pub fun HashRaw(password: List[U8], salt: List[U8], params: Params) -> List[U8] ! Argon2Error {
-	let empty: List[U8] = []
-	HashRawWithOptions(password, salt, empty, empty, params)
+	HashRawWithOptionsSlice(password.AsSlice(), salt.AsSlice(), b"", b"", params)
 }
 
 /// Derives a cryptographic key from `password` and `salt` using Argon2 (alias for `HashRaw`).
@@ -958,6 +999,9 @@ pub fun HashPasswordWithSalt(password: String, salt: List[U8], params: Params) -
 		ZeroizeBytes(pwBytes)
 	}
 	let hash = try HashRaw(pwBytes, salt, params)
+	defer {
+		ZeroizeBytes(hash)
+	}
 	let phc = PhcHash{
 		variant: params.variant
 		version: ARGON2_VERSION
@@ -982,9 +1026,28 @@ pub fun HashPassword(password: String) -> String ! Argon2Error {
 	HashPasswordWithParams(password, Params.Default())
 }
 
-/// Verifies `password` against a PHC-encoded Argon2 hash string using constant-time comparison.
-pub fun VerifyPassword(password: String, phcString: String) -> Bool ! Argon2Error {
+/// Verifies `password` against a PHC-encoded Argon2 hash string using constant-time comparison,
+/// enforcing caller-specified upper bounds on `memoryKiB`, `iterations`, and `parallelism` before allocating.
+pub fun VerifyPasswordWithLimits(
+	password: String,
+	phcString: String,
+	maxMemoryKiB: U32,
+	maxIterations: U32,
+	maxParallelism: U32,
+) -> Bool ! Argon2Error {
 	let decoded = try DecodePHC(phcString)
+	defer {
+		decoded.Zeroize()
+	}
+	if decoded.memoryKiB > maxMemoryKiB {
+		return .Err(.InvalidParams("argon2: PHC memoryKiB exceeds caller limit"))
+	}
+	if decoded.iterations > maxIterations {
+		return .Err(.InvalidParams("argon2: PHC iterations exceeds caller limit"))
+	}
+	if decoded.parallelism > maxParallelism {
+		return .Err(.InvalidParams("argon2: PHC parallelism exceeds caller limit"))
+	}
 	let params = Params{
 		variant: decoded.variant
 		memoryKiB: decoded.memoryKiB
@@ -998,5 +1061,13 @@ pub fun VerifyPassword(password: String, phcString: String) -> Bool ! Argon2Erro
 		ZeroizeBytes(pwBytes)
 	}
 	let computed = try HashRaw(pwBytes, decoded.salt, params)
+	defer {
+		ZeroizeBytes(computed)
+	}
 	.Ok(ConstantTimeEqual(computed, decoded.hash))
+}
+
+/// Verifies `password` against a PHC-encoded Argon2 hash string using constant-time comparison.
+pub fun VerifyPassword(password: String, phcString: String) -> Bool ! Argon2Error {
+	VerifyPasswordWithLimits(password, phcString, MAX_MEMORY_KIB, MAX_ITERATIONS, MAX_PARALLELISM)
 }
