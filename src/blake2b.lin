@@ -15,8 +15,8 @@ const BLAKE2B_IV7: U64 = 0x5be0cd19137e2179u64
 @When(BuildTarget.ARCH == .X86_64 || BuildTarget.ARCH == .AArch64) {
 	@NoGC
 	@Inline
+	// SAFETY: Caller guarantees `p + off .. p + off + 8` is in-bounds and pinned.
 	unsafe fun LoadU64LEPtr(p: *U8, off: I64) -> U64 {
-		// SAFETY: Caller guarantees `p + off .. p + off + 8` is in-bounds and pinned.
 		unsafe {
 			mem.ReadUnaligned[U64]((p + off) as *U64)
 		}
@@ -24,8 +24,8 @@ const BLAKE2B_IV7: U64 = 0x5be0cd19137e2179u64
 
 	@NoGC
 	@Inline
+	// SAFETY: Caller guarantees `dst + off .. dst + off + 8` is in-bounds and writable.
 	unsafe fun StoreU64LEPtr(dst: *U8, off: I64, v: U64) {
-		// SAFETY: Caller guarantees `dst + off .. dst + off + 8` is in-bounds and writable.
 		unsafe {
 			mem.WriteUnaligned[U64]((dst + off) as *U64, v)
 		}
@@ -33,8 +33,8 @@ const BLAKE2B_IV7: U64 = 0x5be0cd19137e2179u64
 
 	@NoGC
 	@Inline
+	// SAFETY: Caller guarantees `p[0..128]` is readable and `mp[0..16]` is writable on little-endian arch.
 	unsafe fun LoadBlock16WordsLE(p: *U8, mp: *U64) {
-		// SAFETY: Caller guarantees `p[0..128]` is readable and `mp[0..16]` is writable on little-endian arch.
 		unsafe {
 			mem.Copy(mp as *U8, p, 128)
 		}
@@ -44,8 +44,8 @@ const BLAKE2B_IV7: U64 = 0x5be0cd19137e2179u64
 @When(BuildTarget.ARCH != .X86_64 && BuildTarget.ARCH != .AArch64) {
 	@NoGC
 	@Inline
+	// SAFETY: Caller guarantees `p + off .. p + off + 8` is in-bounds and valid.
 	unsafe fun LoadU64LEPtr(p: *U8, off: I64) -> U64 {
-		// SAFETY: Caller guarantees `p + off .. p + off + 8` is in-bounds and valid.
 		unsafe {
 			(p[off] as U64) | ((p[off + 1] as U64) << 8u64) | ((p[off + 2] as U64) << 16u64) |
 				((p[off + 3] as U64) << 24u64) | ((p[off + 4] as U64) << 32u64) |
@@ -56,8 +56,8 @@ const BLAKE2B_IV7: U64 = 0x5be0cd19137e2179u64
 
 	@NoGC
 	@Inline
+	// SAFETY: Caller guarantees `dst + off .. dst + off + 8` is in-bounds and writable.
 	unsafe fun StoreU64LEPtr(dst: *U8, off: I64, v: U64) {
-		// SAFETY: Caller guarantees `dst + off .. dst + off + 8` is in-bounds and writable.
 		unsafe {
 			dst[off] = (v & 0xFFu64) as U8
 			dst[off + 1] = ((v >> 8u64) & 0xFFu64) as U8
@@ -72,8 +72,8 @@ const BLAKE2B_IV7: U64 = 0x5be0cd19137e2179u64
 
 	@NoGC
 	@Inline
+	// SAFETY: Caller guarantees `p[0..128]` is readable and `mp[0..16]` is writable.
 	unsafe fun LoadBlock16WordsLE(p: *U8, mp: *U64) {
-		// SAFETY: Caller guarantees `p[0..128]` is readable and `mp[0..16]` is writable.
 		unsafe {
 			var i: I64 = 0
 			for i < 16 {
@@ -282,6 +282,7 @@ unsafe fun Blake2bRound4Var(
 }
 
 /// Core BLAKE2b compression function F operating directly on state `h` and 16-word message block `m`.
+// SAFETY: Caller guarantees `h` points to 8 valid `U64` words and `m` points to 16 readable `U64` words.
 @NoGC
 unsafe fun Blake2bCompressWords(h: *U64, m: *U64, t0: U64, t1: U64, isFinal: Bool) {
 	// SAFETY: POD 16-word stack array; all 16 lanes `v[0..15]` are written immediately below before read.
@@ -336,6 +337,7 @@ unsafe fun Blake2bCompressWords(h: *U64, m: *U64, t0: U64, t1: U64, isFinal: Boo
 
 /// Fast one-shot BLAKE2b hash of a 64-byte word block `inWords[0..8]` producing `outLen` bytes (`outLen <= 64`).
 /// Used inside RFC 9106 `H'` (`Blake2bLong`) chained 64-byte iterations to avoid 30x hasher struct overhead.
+// SAFETY: Caller guarantees `inWords` and `outWords` each point to 8 valid `U64` words and `1 <= outLen <= 64`.
 @NoGC
 unsafe fun Blake2bHash64Words(inWords: *U64, outWords: *U64, outLen: I64) {
 	let m: Array[U64, 16] = Array.Zero()
@@ -439,6 +441,7 @@ def Blake2bHasher {
 		}
 	}
 
+	// SAFETY: Caller guarantees `p` points to 128 readable bytes.
 	@NoGC
 	unsafe fun CompressPtr(var self, p: *U8, isFinal: Bool) {
 		// SAFETY: POD 16-word stack array; all 16 words are initialized by `LoadBlock16WordsLE` before read.
@@ -575,6 +578,7 @@ def Blake2bHasher {
 		}
 	}
 
+	// SAFETY: Caller guarantees `op[0..self.outLen]` is valid and writable.
 	@NoGC
 	unsafe fun FinalizeIntoPtr(var self, op: *U8) {
 		self.IncrementCounter(self.bufLen as U64)
@@ -715,6 +719,7 @@ pub fun Blake2bLong(data: List[U8], outLen: I64) -> List[U8] ! Argon2Error {
 }
 
 /// Computes RFC 9106 `H'(data, 1024)` directly into a 128-word `U64` Argon2 block pointer (zero heap allocs).
+// SAFETY: Caller guarantees `dstWords` points to 128 writable `U64` words.
 @NoGC
 unsafe fun Blake2bLong1024IntoWords(data: Slice[U8], dstWords: *U64) {
 	// For outLen = 1024: r = (1024 + 31) / 32 - 2 = 30; rem = 1024 - 960 = 64.
