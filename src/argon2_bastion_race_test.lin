@@ -1,0 +1,249 @@
+@file:When(BuildTarget.IS_TEST && BuildTarget.OS != .Wasi && BuildTarget.ARCH != .Js)
+
+import std.testing
+
+fun IsAllZeroSlice(data: Slice[U8]) -> Bool {
+	var i: I64 = 0
+	for i < data.Len() {
+		if data[i] != 0u8 {
+			return false
+		}
+		i += 1
+	}
+	true
+}
+
+fun IsAllZeroList(data: List[U8]) -> Bool {
+	IsAllZeroSlice(data.AsSlice())
+}
+
+@Test
+fun TestBastionDualTrackSlotConcurrencyAndZeroizationRace(t: ^testing.Test) {
+	// Simulate Bastion dual-track Argon2id slot concurrency:
+	// - Interactive track: higher-memory, multi-lane Argon2id (m=512 KiB, t=2, p=4, triggers parallel FillMatrix)
+	// - Fallback track: lower-memory, multi-lane Argon2id (m=128 KiB, t=2, p=2, triggers parallel/seq mix)
+	let interactiveParams = Params.New(.Argon2id, 512u32, 2u32, 4u32, 32u32)
+	let fallbackParams = Params.New(.Argon2id, 128u32, 2u32, 2u32, 32u32)
+
+	let interactiveSalt = StringToBytes("bastion-inter-16")
+	let fallbackSalt = StringToBytes("bastion-fallb-16")
+	let pepper = b"bastion-slot-pepper-v1"
+	let adInteractive = b"track:interactive"
+	let adFallback = b"track:fallback"
+
+	let expectedInteractiveTag = t.AssertOk(HashRawWithOptionsSlice(
+		b"interactive-user-pass",
+		interactiveSalt.AsSlice(),
+		pepper,
+		adInteractive,
+		interactiveParams,
+	))
+	let expectedFallbackTag = t.AssertOk(HashRawWithOptionsSlice(b"fallback-user-pass", fallbackSalt.AsSlice(), pepper, adFallback, fallbackParams))
+	let interactivePhc = t.AssertOk(HashPasswordWithSalt("interactive-user-pass", interactiveSalt, interactiveParams))
+	let fallbackPhc = t.AssertOk(HashPasswordWithSalt("fallback-user-pass", fallbackSalt, fallbackParams))
+
+	// Bounded slot channels simulating dual-track admission control (2 interactive slots + 2 fallback slots).
+	let interactiveSlots = Channel[I64].New(2)
+	let fallbackSlots = Channel[I64].New(2)
+	_ = interactiveSlots <- 0
+	_ = interactiveSlots <- 1
+	_ = fallbackSlots <- 0
+	_ = fallbackSlots <- 1
+
+	let workerCount: I64 = 8
+	let roundsPerWorker: I64 = 4
+	let tasks = List[Task[I64]].WithCapacity(workerCount)
+	var worker: I64 = 0
+	for worker < workerCount {
+		let isInteractive = (worker & 1) == 0
+		tasks.Push(spawn {
+			var passedOps: I64 = 0
+			var r: I64 = 0
+			for r < roundsPerWorker {
+				if isInteractive {
+					let slot = <-interactiveSlots ?? -1
+					let tagBuf: Array[U8, 32] = Array.Zero()
+					match HashRawWithOptionsInto(
+						b"interactive-user-pass",
+						b"bastion-inter-16",
+						pepper,
+						adInteractive,
+						interactiveParams,
+						tagBuf.AsSlice(),
+					) {
+						.Ok(_) => {
+							if ConstantTimeEqualSlices(tagBuf.AsSlice(), expectedInteractiveTag.AsSlice()) {
+								passedOps += 1
+							}
+						}
+						.Err(_) => {}
+					}
+					ZeroizeSlice(tagBuf.AsSlice())
+					if IsAllZeroSlice(tagBuf.AsSlice()) {
+						passedOps += 1
+					}
+
+					match VerifyPasswordWithLimits("interactive-user-pass", interactivePhc, 1024u32, 4u32, 4u32) {
+						.Ok(ok) => {
+							if ok {
+								passedOps += 1
+							}
+						}
+						.Err(_) => {}
+					}
+					match VerifyPasswordWithLimits("wrong-interactive-pass", interactivePhc, 1024u32, 4u32, 4u32) {
+						.Ok(ok) => {
+							if !ok {
+								passedOps += 1
+							}
+						}
+						.Err(_) => {}
+					}
+
+					// Verify decoded PHC hash zeroization under concurrency.
+					match DecodePHC(interactivePhc) {
+						.Ok(dec) => {
+							dec.Zeroize()
+							if IsAllZeroList(dec.hash) {
+								passedOps += 1
+							}
+						}
+						.Err(_) => {}
+					}
+					_ = interactiveSlots <- slot
+				} else {
+					let slot = <-fallbackSlots ?? -1
+					let tagBuf: Array[U8, 32] = Array.Zero()
+					match HashRawWithOptionsInto(
+						b"fallback-user-pass",
+						b"bastion-fallb-16",
+						pepper,
+						adFallback,
+						fallbackParams,
+						tagBuf.AsSlice(),
+					) {
+						.Ok(_) => {
+							if ConstantTimeEqualSlices(tagBuf.AsSlice(), expectedFallbackTag.AsSlice()) {
+								passedOps += 1
+							}
+						}
+						.Err(_) => {}
+					}
+					ZeroizeSlice(tagBuf.AsSlice())
+					if IsAllZeroSlice(tagBuf.AsSlice()) {
+						passedOps += 1
+					}
+
+					match VerifyPasswordWithLimits("fallback-user-pass", fallbackPhc, 256u32, 4u32, 2u32) {
+						.Ok(ok) => {
+							if ok {
+								passedOps += 1
+							}
+						}
+						.Err(_) => {}
+					}
+					// Fallback caller limits must reject interactive PHC before allocation.
+					match VerifyPasswordWithLimits("interactive-user-pass", interactivePhc, 256u32, 4u32, 2u32) {
+						.Ok(_) => {}
+						.Err(_) => {
+							passedOps += 1
+						}
+					}
+
+					let pwCopy = StringToBytes("fallback-user-pass")
+					ZeroizeBytes(pwCopy)
+					if IsAllZeroList(pwCopy) {
+						passedOps += 1
+					}
+					_ = fallbackSlots <- slot
+				}
+				r += 1
+			}
+			passedOps
+		})
+
+		worker += 1
+	}
+
+	var i: I64 = 0
+	for i < tasks.Len() {
+		t.Equal(tasks[i].Join(), roundsPerWorker * 5)
+		i += 1
+	}
+
+	// Verify both bounded slot pools are fully returned.
+	t.Equal((<-interactiveSlots ?? -1) + (<-interactiveSlots ?? -1), 1)
+	t.Equal((<-fallbackSlots ?? -1) + (<-fallbackSlots ?? -1), 1)
+
+	ZeroizeBytes(expectedInteractiveTag)
+	ZeroizeBytes(expectedFallbackTag)
+	t.Assert(IsAllZeroList(expectedInteractiveTag))
+	t.Assert(IsAllZeroList(expectedFallbackTag))
+}
+
+@Test
+fun TestConcurrentMultiLaneDeterminismAllVariantsRace(t: ^testing.Test) {
+	// Concurrent workers executing multi-lane (p=4, segmentLength=32 -> parallel FillMatrix)
+	// across Argon2id, Argon2i, and Argon2d simultaneously under --race.
+	let paramsId = Params.New(.Argon2id, 512u32, 2u32, 4u32, 32u32)
+	let paramsI = Params.New(.Argon2i, 512u32, 2u32, 4u32, 32u32)
+	let paramsD = Params.New(.Argon2d, 512u32, 2u32, 4u32, 32u32)
+
+	let expId = t.AssertOk(HashRawSlice(b"det-pw-id", b"0123456789abcdef", paramsId))
+	let expI = t.AssertOk(HashRawSlice(b"det-pw-i", b"0123456789abcdef", paramsI))
+	let expD = t.AssertOk(HashRawSlice(b"det-pw-d", b"0123456789abcdef", paramsD))
+
+	let tasks = List[Task[I64]].WithCapacity(6)
+	var w: I64 = 0
+	for w < 6 {
+		let mode = w % 3
+		tasks.Push(spawn {
+			var hits: I64 = 0
+			var iter: I64 = 0
+			for iter < 3 {
+				let out: Array[U8, 32] = Array.Zero()
+				if mode == 0 {
+					match HashRawInto(b"det-pw-id", b"0123456789abcdef", paramsId, out.AsSlice()) {
+						.Ok(_) => {
+							if ConstantTimeEqualSlices(out.AsSlice(), expId.AsSlice()) {
+								hits += 1
+							}
+						}
+						.Err(_) => {}
+					}
+				} else if mode == 1 {
+					match HashRawInto(b"det-pw-i", b"0123456789abcdef", paramsI, out.AsSlice()) {
+						.Ok(_) => {
+							if ConstantTimeEqualSlices(out.AsSlice(), expI.AsSlice()) {
+								hits += 1
+							}
+						}
+						.Err(_) => {}
+					}
+				} else {
+					match HashRawInto(b"det-pw-d", b"0123456789abcdef", paramsD, out.AsSlice()) {
+						.Ok(_) => {
+							if ConstantTimeEqualSlices(out.AsSlice(), expD.AsSlice()) {
+								hits += 1
+							}
+						}
+						.Err(_) => {}
+					}
+				}
+				ZeroizeSlice(out.AsSlice())
+				if IsAllZeroSlice(out.AsSlice()) {
+					hits += 1
+				}
+				iter += 1
+			}
+			hits
+		})
+		w += 1
+	}
+
+	var i: I64 = 0
+	for i < tasks.Len() {
+		t.Equal(tasks[i].Join(), 6)
+		i += 1
+	}
+}

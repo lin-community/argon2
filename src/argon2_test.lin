@@ -461,20 +461,16 @@ fun TestAdversarialEmptyBoundsAndStrictPHCWhitespace(t: ^testing.Test) {
 	}
 
 	// Exact upper-bound parameters validate without running hash; one-past-limit rejects.
-	// WORKAROUND(lin): avoid `Result[Unit, E] == .Ok(.())` whose equality codegen diverges between --opt none and --opt speed.
-	let maxParams = Params{
+	t.Assert(Params{
 		variant: .Argon2id
 		memoryKiB: MAX_MEMORY_KIB
 		iterations: MAX_ITERATIONS
 		parallelism: 1 as U32
 		tagLen: MAX_TAG_LEN
 		saltLen: MAX_SALT_LEN
-	}
-	match maxParams.Validate() {
-		.Ok(_) => {}
-		.Err(e) => t.Error(e.ToString())
-	}
+	}.Validate() == .Ok(.()))
 	let overM = Params.New(.Argon2id, MAX_MEMORY_KIB + 1 as U32, 1 as U32, 1 as U32, 32 as U32)
+	t.Assert(overM.Validate() != .Ok(.()))
 	match overM.Validate() {
 		.Ok(_) => t.Error("expected m > MAX_MEMORY_KIB rejection")
 		.Err(_) => {}

@@ -1,0 +1,377 @@
+//! Core RFC 7693 BLAKE2b constants, little-endian word helpers, and 4-variable compression kernel.
+
+import core.mem
+
+const BLAKE2B_IV0: U64 = 0x6a09e667f3bcc908u64
+const BLAKE2B_IV1: U64 = 0xbb67ae8584caa73bu64
+const BLAKE2B_IV2: U64 = 0x3c6ef372fe94f82bu64
+const BLAKE2B_IV3: U64 = 0xa54ff53a5f1d36f1u64
+const BLAKE2B_IV4: U64 = 0x510e527fade682d1u64
+const BLAKE2B_IV5: U64 = 0x9b05688c2b3e6c1fu64
+const BLAKE2B_IV6: U64 = 0x1f83d9abfb41bd6bu64
+const BLAKE2B_IV7: U64 = 0x5be0cd19137e2179u64
+
+@When(BuildTarget.ARCH == .X86_64 || BuildTarget.ARCH == .AArch64) {
+	// SAFETY: Caller guarantees `p + off .. p + off + 8` is in-bounds and pinned for this call;
+	// `ReadUnaligned` removes alignment requirements on little-endian x86_64/AArch64 targets.
+	@NoGC
+	@Inline
+	unsafe fun LoadU64LEPtr(p: *U8, off: I64) -> U64 {
+		// SAFETY: Bounds and lifetime guaranteed by caller; unaligned read is valid on LE targets.
+		unsafe {
+			mem.ReadUnaligned[U64]((p + off) as *U64)
+		}
+	}
+
+	// SAFETY: Caller guarantees `dst + off .. dst + off + 8` is in-bounds, writable, and pinned;
+	// `WriteUnaligned` removes alignment requirements on little-endian x86_64/AArch64 targets.
+	@NoGC
+	@Inline
+	unsafe fun StoreU64LEPtr(dst: *U8, off: I64, v: U64) {
+		// SAFETY: Bounds, writability, and lifetime guaranteed by caller; unaligned write is valid.
+		unsafe {
+			mem.WriteUnaligned[U64]((dst + off) as *U64, v)
+		}
+	}
+
+	// SAFETY: Caller guarantees `p[0..128]` is readable, `mp[0..16]` is writable and non-overlapping,
+	// and both remain live for this call on little-endian x86_64/AArch64 targets.
+	@NoGC
+	@Inline
+	unsafe fun LoadBlock16WordsLE(p: *U8, mp: *U64) {
+		// SAFETY: Byte-level `mem.Copy` requires no alignment on `p`; 128 bytes == 16 U64 words.
+		unsafe {
+			mem.Copy(mp as *U8, p, 128)
+		}
+	}
+}
+
+@When(BuildTarget.ARCH != .X86_64 && BuildTarget.ARCH != .AArch64) {
+	// SAFETY: Caller guarantees `p + off .. p + off + 8` is in-bounds and live; byte loads require no alignment.
+	@NoGC
+	@Inline
+	unsafe fun LoadU64LEPtr(p: *U8, off: I64) -> U64 {
+		// SAFETY: Bounds and lifetime guaranteed by caller; byte-wise LE decode works on any alignment/endianness.
+		unsafe {
+			(p[off] as U64) | ((p[off + 1] as U64) << 8u64) | ((p[off + 2] as U64) << 16u64) |
+				((p[off + 3] as U64) << 24u64) | ((p[off + 4] as U64) << 32u64) |
+				((p[off + 5] as U64) << 40u64) | ((p[off + 6] as U64) << 48u64) |
+				((p[off + 7] as U64) << 56u64)
+		}
+	}
+
+	// SAFETY: Caller guarantees `dst + off .. dst + off + 8` is in-bounds, writable, and live; byte stores require no alignment.
+	@NoGC
+	@Inline
+	unsafe fun StoreU64LEPtr(dst: *U8, off: I64, v: U64) {
+		// SAFETY: Bounds, writability, and lifetime guaranteed by caller; byte-wise LE encode works on any alignment.
+		unsafe {
+			dst[off] = (v & 0xFFu64) as U8
+			dst[off + 1] = ((v >> 8u64) & 0xFFu64) as U8
+			dst[off + 2] = ((v >> 16u64) & 0xFFu64) as U8
+			dst[off + 3] = ((v >> 24u64) & 0xFFu64) as U8
+			dst[off + 4] = ((v >> 32u64) & 0xFFu64) as U8
+			dst[off + 5] = ((v >> 40u64) & 0xFFu64) as U8
+			dst[off + 6] = ((v >> 48u64) & 0xFFu64) as U8
+			dst[off + 7] = ((v >> 56u64) & 0xFFu64) as U8
+		}
+	}
+
+	// SAFETY: Caller guarantees `p[0..128]` is readable, `mp[0..16]` is writable and 8-byte aligned, and both are live.
+	@NoGC
+	@Inline
+	unsafe fun LoadBlock16WordsLE(p: *U8, mp: *U64) {
+		// SAFETY: Loop index `i` spans `0..16`, reading `p[0..128]` and writing `mp[0..16]`.
+		unsafe {
+			var i: I64 = 0
+			for i < 16 {
+				mp[i] = LoadU64LEPtr(p, i << 3)
+				i += 1
+			}
+		}
+	}
+}
+
+/// Single BLAKE2b round keeping only 4 live 64-bit state variables `(a, b, c, d)` in GPRs
+/// per quarter-round (zero register spills, inline rotations, L1d forwarding on `v[0..16]`).
+// SAFETY: Caller guarantees `v[0..16]` is readable/writable and 8-byte aligned, `m[0..16]` is readable
+// and 8-byte aligned, both remain live for this call, and all indices `s0..s15` are in `0..15`.
+@NoGC
+unsafe fun Blake2bRound4Var(
+	v: *U64,
+	m: *U64,
+	s0: I64,
+	s1: I64,
+	s2: I64,
+	s3: I64,
+	s4: I64,
+	s5: I64,
+	s6: I64,
+	s7: I64,
+	s8: I64,
+	s9: I64,
+	s10: I64,
+	s11: I64,
+	s12: I64,
+	s13: I64,
+	s14: I64,
+	s15: I64,
+) {
+	// SAFETY: `v[0..16]`, `m[0..16]` bounds/alignment/lifetime and `0..15` message indices guaranteed by caller.
+	unsafe {
+		var a = v[0]
+		var b = v[4]
+		var c = v[8]
+		var d = v[12]
+		a = a + b + m[s0]
+		d ^= a
+		d = (d >> 32u64) | (d << 32u64)
+		c += d
+		b ^= c
+		b = (b >> 24u64) | (b << 40u64)
+		a = a + b + m[s1]
+		d ^= a
+		d = (d >> 16u64) | (d << 48u64)
+		c += d
+		b ^= c
+		b = (b >> 63u64) | (b << 1u64)
+		v[0] = a
+		v[4] = b
+		v[8] = c
+		v[12] = d
+
+		a = v[1]
+		b = v[5]
+		c = v[9]
+		d = v[13]
+		a = a + b + m[s2]
+		d ^= a
+		d = (d >> 32u64) | (d << 32u64)
+		c += d
+		b ^= c
+		b = (b >> 24u64) | (b << 40u64)
+		a = a + b + m[s3]
+		d ^= a
+		d = (d >> 16u64) | (d << 48u64)
+		c += d
+		b ^= c
+		b = (b >> 63u64) | (b << 1u64)
+		v[1] = a
+		v[5] = b
+		v[9] = c
+		v[13] = d
+
+		a = v[2]
+		b = v[6]
+		c = v[10]
+		d = v[14]
+		a = a + b + m[s4]
+		d ^= a
+		d = (d >> 32u64) | (d << 32u64)
+		c += d
+		b ^= c
+		b = (b >> 24u64) | (b << 40u64)
+		a = a + b + m[s5]
+		d ^= a
+		d = (d >> 16u64) | (d << 48u64)
+		c += d
+		b ^= c
+		b = (b >> 63u64) | (b << 1u64)
+		v[2] = a
+		v[6] = b
+		v[10] = c
+		v[14] = d
+
+		a = v[3]
+		b = v[7]
+		c = v[11]
+		d = v[15]
+		a = a + b + m[s6]
+		d ^= a
+		d = (d >> 32u64) | (d << 32u64)
+		c += d
+		b ^= c
+		b = (b >> 24u64) | (b << 40u64)
+		a = a + b + m[s7]
+		d ^= a
+		d = (d >> 16u64) | (d << 48u64)
+		c += d
+		b ^= c
+		b = (b >> 63u64) | (b << 1u64)
+		v[3] = a
+		v[7] = b
+		v[11] = c
+		v[15] = d
+
+		a = v[0]
+		b = v[5]
+		c = v[10]
+		d = v[15]
+		a = a + b + m[s8]
+		d ^= a
+		d = (d >> 32u64) | (d << 32u64)
+		c += d
+		b ^= c
+		b = (b >> 24u64) | (b << 40u64)
+		a = a + b + m[s9]
+		d ^= a
+		d = (d >> 16u64) | (d << 48u64)
+		c += d
+		b ^= c
+		b = (b >> 63u64) | (b << 1u64)
+		v[0] = a
+		v[5] = b
+		v[10] = c
+		v[15] = d
+
+		a = v[1]
+		b = v[6]
+		c = v[11]
+		d = v[12]
+		a = a + b + m[s10]
+		d ^= a
+		d = (d >> 32u64) | (d << 32u64)
+		c += d
+		b ^= c
+		b = (b >> 24u64) | (b << 40u64)
+		a = a + b + m[s11]
+		d ^= a
+		d = (d >> 16u64) | (d << 48u64)
+		c += d
+		b ^= c
+		b = (b >> 63u64) | (b << 1u64)
+		v[1] = a
+		v[6] = b
+		v[11] = c
+		v[12] = d
+
+		a = v[2]
+		b = v[7]
+		c = v[8]
+		d = v[13]
+		a = a + b + m[s12]
+		d ^= a
+		d = (d >> 32u64) | (d << 32u64)
+		c += d
+		b ^= c
+		b = (b >> 24u64) | (b << 40u64)
+		a = a + b + m[s13]
+		d ^= a
+		d = (d >> 16u64) | (d << 48u64)
+		c += d
+		b ^= c
+		b = (b >> 63u64) | (b << 1u64)
+		v[2] = a
+		v[7] = b
+		v[8] = c
+		v[13] = d
+
+		a = v[3]
+		b = v[4]
+		c = v[9]
+		d = v[14]
+		a = a + b + m[s14]
+		d ^= a
+		d = (d >> 32u64) | (d << 32u64)
+		c += d
+		b ^= c
+		b = (b >> 24u64) | (b << 40u64)
+		a = a + b + m[s15]
+		d ^= a
+		d = (d >> 16u64) | (d << 48u64)
+		c += d
+		b ^= c
+		b = (b >> 63u64) | (b << 1u64)
+		v[3] = a
+		v[4] = b
+		v[9] = c
+		v[14] = d
+	}
+}
+
+/// Core BLAKE2b compression function F operating directly on state `h` and 16-word message block `m`.
+// SAFETY: Caller guarantees `h` points to 8 valid writable 8-byte-aligned `U64` words and `m` points
+// to 16 readable 8-byte-aligned `U64` words, both remaining live for the duration of this call.
+@NoGC
+unsafe fun Blake2bCompressWords(h: *U64, m: *U64, t0: U64, t1: U64, isFinal: Bool) {
+	// SAFETY: POD 16-word stack array; all 16 lanes `v[0..15]` are written immediately below before read.
+	let vArr: Array[U64, 16] = unsafe mem.Uninit[Array[U64, 16]]()
+	// SAFETY: Caller guarantees `h[0..8]` and `m[0..16]` are valid/aligned; `vArr` is an 8-byte aligned
+	// stack array live for this frame; all sigma indices passed to `Blake2bRound4Var` are in `0..15`.
+	unsafe {
+		let v = vArr.AsPtr()
+		v[0] = h[0]
+		v[1] = h[1]
+		v[2] = h[2]
+		v[3] = h[3]
+		v[4] = h[4]
+		v[5] = h[5]
+		v[6] = h[6]
+		v[7] = h[7]
+		v[8] = BLAKE2B_IV0
+		v[9] = BLAKE2B_IV1
+		v[10] = BLAKE2B_IV2
+		v[11] = BLAKE2B_IV3
+		v[12] = BLAKE2B_IV4 ^ t0
+		v[13] = BLAKE2B_IV5 ^ t1
+		v[14] = if isFinal {
+			BLAKE2B_IV6 ^ 0xFFFFFFFFFFFFFFFFu64
+		} else {
+			BLAKE2B_IV6
+		}
+		v[15] = BLAKE2B_IV7
+
+		Blake2bRound4Var(v, m, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
+		Blake2bRound4Var(v, m, 14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3)
+		Blake2bRound4Var(v, m, 11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4)
+		Blake2bRound4Var(v, m, 7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8)
+		Blake2bRound4Var(v, m, 9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13)
+		Blake2bRound4Var(v, m, 2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9)
+		Blake2bRound4Var(v, m, 12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11)
+		Blake2bRound4Var(v, m, 13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10)
+		Blake2bRound4Var(v, m, 6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5)
+		Blake2bRound4Var(v, m, 10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0)
+		Blake2bRound4Var(v, m, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
+		Blake2bRound4Var(v, m, 14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3)
+
+		h[0] = h[0] ^ v[0] ^ v[8]
+		h[1] = h[1] ^ v[1] ^ v[9]
+		h[2] = h[2] ^ v[2] ^ v[10]
+		h[3] = h[3] ^ v[3] ^ v[11]
+		h[4] = h[4] ^ v[4] ^ v[12]
+		h[5] = h[5] ^ v[5] ^ v[13]
+		h[6] = h[6] ^ v[6] ^ v[14]
+		h[7] = h[7] ^ v[7] ^ v[15]
+	}
+}
+
+/// Fast one-shot BLAKE2b hash of a 64-byte word block `inWords[0..8]` producing `outLen` bytes (`outLen <= 64`).
+/// Used inside RFC 9106 `H'` (`Blake2bLong`) chained 64-byte iterations to avoid 30x hasher struct overhead.
+// SAFETY: Caller guarantees `inWords` and `outWords` each point to 8 valid 8-byte-aligned `U64` words,
+// remain live for this call, and `1 <= outLen <= 64`.
+@NoGC
+unsafe fun Blake2bHash64Words(inWords: *U64, outWords: *U64, outLen: I64) {
+	let m: Array[U64, 16] = Array.Zero()
+	// SAFETY: Caller guarantees `inWords[0..8]` and `outWords[0..8]` are valid/aligned; `m` is an
+	// 8-byte aligned zero-initialized 16-word stack array live for this frame.
+	unsafe {
+		let mp = m.AsPtr()
+		mp[0] = inWords[0]
+		mp[1] = inWords[1]
+		mp[2] = inWords[2]
+		mp[3] = inWords[3]
+		mp[4] = inWords[4]
+		mp[5] = inWords[5]
+		mp[6] = inWords[6]
+		mp[7] = inWords[7]
+		outWords[0] = BLAKE2B_IV0 ^ 0x01010000u64 ^ (outLen as U64)
+		outWords[1] = BLAKE2B_IV1
+		outWords[2] = BLAKE2B_IV2
+		outWords[3] = BLAKE2B_IV3
+		outWords[4] = BLAKE2B_IV4
+		outWords[5] = BLAKE2B_IV5
+		outWords[6] = BLAKE2B_IV6
+		outWords[7] = BLAKE2B_IV7
+		Blake2bCompressWords(outWords, mp, 64u64, 0u64, true)
+	}
+}
