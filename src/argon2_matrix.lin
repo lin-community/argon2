@@ -83,10 +83,8 @@ fun InitLanes(memPtr: *U64, h0: Array[U8, 64], lanes: I64, laneLength: I64) {
 /// Fills a single `(pass, slice, lane)` segment per RFC 9106 §3.2.
 /// All lanes within a given `(pass, slice)` write to strictly disjoint memory ranges and only read
 /// prior slices of other lanes, making parallel per-lane execution 100% data-race-free.
-// SAFETY: Caller guarantees `memPtr` is pinned, 8-byte aligned, and points to `lanes * laneLength * 128`
-// `U64` words with `0 <= lane < lanes`, `0 <= slice < 4`, `segmentLength == laneLength / 4`; `rScratch`
-// and `zScratch` are thread-local 128-word 8-byte-aligned scratch buffers zeroized by the caller.
 @NoGC
+// SAFETY: `memPtr` is pinned, 8B-aligned (`lanes * laneLength * 128` U64s); `rScratch`/`zScratch` are disjoint 128-word scratch buffers.
 @Unsafe
 fun FillLaneSlice(
 	memPtr: *U64,

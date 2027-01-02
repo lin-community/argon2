@@ -23,7 +23,7 @@
 
 ```toml
 [dependencies]
-"lin-community/argon2" = "0.1.5"
+"lin-community/argon2" = "0.1.9"
 ```
 
 ## 使用示例
@@ -86,9 +86,12 @@ fun DeriveExample() -> List[U8] ! argon2.Argon2Error {
 
 ```bash
 lin fmt --check .
-lin check --deny-warnings .
+lin check --deny-warnings --include-tests .
 lin test --no-cache -v .
-lin bench . --samples 5 --time 200ms
+lin test --no-cache --opt speed -v .
+lin test --no-cache --race -v .
+lin test --no-cache --ubsan -v .
+lin bench --opt speed --samples 5 --time 200ms .
 ```
 
 ## 许可证

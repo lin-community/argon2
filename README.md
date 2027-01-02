@@ -23,7 +23,7 @@ Add `argon2` to your `lin.toml`:
 
 ```toml
 [dependencies]
-"lin-community/argon2" = "0.1.5"
+"lin-community/argon2" = "0.1.9"
 ```
 
 ## Usage
@@ -86,9 +86,12 @@ Measured on Apple Silicon (`aarch64-macos`) with `Lin 0.22.0-rc.1` (`lin bench -
 
 ```bash
 lin fmt --check .
-lin check --deny-warnings .
+lin check --deny-warnings --include-tests .
 lin test --no-cache -v .
-lin bench . --samples 5 --time 200ms
+lin test --no-cache --opt speed -v .
+lin test --no-cache --race -v .
+lin test --no-cache --ubsan -v .
+lin bench --opt speed --samples 5 --time 200ms .
 ```
 
 ## License

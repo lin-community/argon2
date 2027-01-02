@@ -12,10 +12,9 @@ const BLAKE2B_IV6: U64 = 0x1f83d9abfb41bd6bu64
 const BLAKE2B_IV7: U64 = 0x5be0cd19137e2179u64
 
 @When(BuildTarget.ARCH == .X86_64 || BuildTarget.ARCH == .AArch64) {
-	// SAFETY: Caller guarantees `p + off .. p + off + 8` is in-bounds and pinned for this call;
-	// `ReadUnaligned` removes alignment requirements on little-endian x86_64/AArch64 targets.
 	@NoGC
 	@Inline
+	// SAFETY: Caller guarantees `p + off .. p + off + 8` is in-bounds and pinned on LE x86_64/AArch64.
 	unsafe fun LoadU64LEPtr(p: *U8, off: I64) -> U64 {
 		// SAFETY: Bounds and lifetime guaranteed by caller; unaligned read is valid on LE targets.
 		unsafe {
@@ -23,10 +22,9 @@ const BLAKE2B_IV7: U64 = 0x5be0cd19137e2179u64
 		}
 	}
 
-	// SAFETY: Caller guarantees `dst + off .. dst + off + 8` is in-bounds, writable, and pinned;
-	// `WriteUnaligned` removes alignment requirements on little-endian x86_64/AArch64 targets.
 	@NoGC
 	@Inline
+	// SAFETY: Caller guarantees `dst + off .. dst + off + 8` is in-bounds, writable, and pinned on LE x86_64/AArch64.
 	unsafe fun StoreU64LEPtr(dst: *U8, off: I64, v: U64) {
 		// SAFETY: Bounds, writability, and lifetime guaranteed by caller; unaligned write is valid.
 		unsafe {
@@ -34,10 +32,9 @@ const BLAKE2B_IV7: U64 = 0x5be0cd19137e2179u64
 		}
 	}
 
-	// SAFETY: Caller guarantees `p[0..128]` is readable, `mp[0..16]` is writable and non-overlapping,
-	// and both remain live for this call on little-endian x86_64/AArch64 targets.
 	@NoGC
 	@Inline
+	// SAFETY: Caller guarantees `p[0..128]` readable and `mp[0..16]` writable & non-overlapping on LE x86_64/AArch64.
 	unsafe fun LoadBlock16WordsLE(p: *U8, mp: *U64) {
 		// SAFETY: Byte-level `mem.Copy` requires no alignment on `p`; 128 bytes == 16 U64 words.
 		unsafe {

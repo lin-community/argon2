@@ -379,10 +379,8 @@ fun ApplyPermutation(z: *U64) {
 ///
 /// `mem` points at the 64-bit-word Argon2 memory matrix; `prevOff`, `refOff`, and
 /// `dstOff` are word offsets of the previous, reference, and destination blocks.
-// SAFETY: Caller guarantees `mem + prevOff`, `mem + refOff`, `mem + dstOff`, `rScratch`, and `zScratch`
-// each point to 128 valid 8-byte-aligned `U64` words (256 `U32` lanes) live for this call, and that
-// `rScratch`/`zScratch` are caller-owned scratch blocks disjoint from `mem` and each other.
 @NoGC
+// SAFETY: `mem + {prev,ref,dst}Off` and disjoint `rScratch`/`zScratch` each point to 128 valid 8B-aligned U64 words for this call.
 @Unsafe
 fun FillBlock(mem: *U64, prevOff: I64, refOff: I64, dstOff: I64, xorDst: Bool, rScratch: *U64, zScratch: *U64) {
 	let prevW = (mem + prevOff) as *U32
