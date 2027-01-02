@@ -23,7 +23,7 @@ Add `argon2` to your `lin.toml`:
 
 ```toml
 [dependencies]
-"lin-community/argon2" = "0.1.9"
+"lin-community/argon2" = "0.1.10"
 ```
 
 ## Usage
@@ -67,7 +67,7 @@ fun DeriveExample() -> List[U8] ! argon2.Argon2Error {
 
 ## Benchmarks
 
-Measured on Apple Silicon (`aarch64-macos`) with `Lin 0.22.0-rc.1` (`lin bench --opt speed --samples 5 --time 300ms .`):
+Measured on Apple Silicon (`aarch64-macos`) with `Lin 0.22.0` (`lin bench --opt speed --samples 5 --time 300ms .`):
 
 | Benchmark | `0.1.4` Baseline | `0.1.5` Optimized | Speedup | Allocs (`0.1.5`) |
 | --- | ---: | ---: | ---: | ---: |

@@ -1,0 +1,211 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+@Test
+fun TestArgon2ParameterBoundsAndDosLimits(t: ^testing.Test) {
+	let badParams: List[Params] = [
+		Params.New(.Argon2id, 64u32, 1u32, 0u32, 32u32),
+		Params.New(.Argon2id, 64u32, 1u32, 256u32, 32u32),
+		Params.New(.Argon2id, 64u32, 0u32, 1u32, 32u32),
+		Params.New(.Argon2id, 64u32, 4097u32, 1u32, 32u32),
+		Params.New(.Argon2id, 7u32, 1u32, 1u32, 32u32),
+		Params.New(.Argon2id, 15u32, 1u32, 2u32, 32u32),
+		Params.New(.Argon2id, MAX_MEMORY_KIB + 1u32, 1u32, 1u32, 32u32),
+		Params.New(.Argon2id, 64u32, 1u32, 1u32, 3u32),
+		Params.New(.Argon2id, 64u32, 1u32, 1u32, 1025u32),
+		Params{
+			variant: .Argon2id
+			memoryKiB: 64u32
+			iterations: 1u32
+			parallelism: 1u32
+			tagLen: 32u32
+			saltLen: 7u32
+		},
+		Params{
+			variant: .Argon2id
+			memoryKiB: 64u32
+			iterations: 1u32
+			parallelism: 1u32
+			tagLen: 32u32
+			saltLen: 1025u32
+		},
+	]
+	for p in badParams {
+		match p.Validate() {
+			.Ok(_) => t.Assert(false, "invalid params must fail Validate")
+			.Err(_) => {}
+		}
+	}
+
+	// Salt and output buffer length guards in HashRawInto.
+	let okParams = Params.New(.Argon2id, 32u32, 1u32, 1u32, 32u32)
+	let out32: Array[U8, 32] = Array.Zero()
+	let out16: Array[U8, 16] = Array.Zero()
+	match HashRawInto(b"pw", b"short7!", okParams, out32.AsSlice()) {
+		.Ok(_) => t.Assert(false, "salt < 8 bytes must fail")
+		.Err(_) => {}
+	}
+	match HashRawInto(b"pw", b"valid-salt-16-bb", okParams, out16.AsSlice()) {
+		.Ok(_) => t.Assert(false, "mismatched out.Len() must fail")
+		.Err(_) => {}
+	}
+
+	// VerifyPasswordWithLimits must reject DoS-sized PHC params BEFORE allocating.
+	let p64 = Params.New(.Argon2id, 64u32, 2u32, 2u32, 32u32)
+	let phc = match HashPasswordWithParams("s3-password", p64) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	match VerifyPasswordWithLimits("s3-password", phc, 32u32, 2u32, 2u32) {
+		.Ok(_) => t.Assert(false, "memoryKiB > limit must fail")
+		.Err(_) => {}
+	}
+	match VerifyPasswordWithLimits("s3-password", phc, 64u32, 1u32, 2u32) {
+		.Ok(_) => t.Assert(false, "iterations > limit must fail")
+		.Err(_) => {}
+	}
+	match VerifyPasswordWithLimits("s3-password", phc, 64u32, 2u32, 1u32) {
+		.Ok(_) => t.Assert(false, "parallelism > limit must fail")
+		.Err(_) => {}
+	}
+	match VerifyPasswordWithLimits("s3-password", phc, 64u32, 2u32, 2u32) {
+		.Ok(ok) => t.Assert(ok)
+		.Err(e) => t.Fail(e.ToString())
+	}
+}
+
+@Test
+fun TestInvalidPhcAndConstantTimeBitFlips(t: ^testing.Test) {
+	let badPhcs: List[String] = [
+		"",
+		"not-a-phc",
+		"$argon2x$v=19$m=64,t=1,p=1$c2FsdHNhbHQ$aGFzaGhhc2g",
+		"$argon2id$v=16$m=64,t=1,p=1$c2FsdHNhbHQ$aGFzaGhhc2g",
+		"$argon2id$v=20$m=64,t=1,p=1$c2FsdHNhbHQ$aGFzaGhhc2g",
+		"$argon2id$v=19$t=1,m=64,p=1$c2FsdHNhbHQ$aGFzaGhhc2g",
+		"$argon2id$v=19$m=64,t=1,p=1$c2FsdHNhbHQ=$aGFzaGhhc2g",
+		"$argon2id$v=19$m=64,t=1,p=1$c2FsdHNhbHQ$aGFzaGhhc2g=",
+		"$argon2id$v=19$m=64,t=1,p=1$!!!invalid!!!$aGFzaGhhc2g",
+		"$argon2id$v=19$m=64,t=1,p=1$c2FsdHNhbHQ$aGFzaGhhc2g$extra",
+		"$argon2id$v=19$m=64,t=1,p=1$YWJj$aGFzaGhhc2g",
+	]
+	for bad in badPhcs {
+		match DecodePHC(bad) {
+			.Ok(_) => t.Fail("malformed PHC accepted: " + bad)
+			.Err(_) => {}
+		}
+		match VerifyPassword("any", bad) {
+			.Ok(_) => t.Fail("VerifyPassword accepted malformed PHC: " + bad)
+			.Err(_) => {}
+		}
+	}
+
+	// Verify constant-time verification rejects every wrong password & single-bit digest flip.
+	let params = Params.New(.Argon2id, 32u32, 1u32, 1u32, 32u32)
+	let phc = match HashPasswordWithParams("correct-password-123", params) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	match VerifyPassword("correct-password-124", phc) {
+		.Ok(ok) => t.Assert(!ok)
+		.Err(e) => t.Fail(e.ToString())
+	}
+	match VerifyPassword("", phc) {
+		.Ok(ok) => t.Assert(!ok)
+		.Err(e) => t.Fail(e.ToString())
+	}
+
+	let decoded = match DecodePHC(phc) {
+		.Ok(d) => d
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	var i: I64 = 0
+	for i < decoded.hash.Len() {
+		let modHash = List[U8].WithCapacity(decoded.hash.Len())
+		modHash.AppendSlice(decoded.hash.AsSlice())
+		modHash.Set(i, modHash[i] ^ 0x01u8)
+		t.Assert(!ConstantTimeEqual(modHash, decoded.hash))
+		t.Assert(!ConstantTimeEqualSlices(modHash.AsSlice(), decoded.hash.AsSlice()))
+		i += 1
+	}
+	t.Assert(!ConstantTimeEqualSlices(decoded.hash.AsSlice()[0..31], decoded.hash.AsSlice()))
+	decoded.Zeroize()
+}
+
+@Test
+fun TestBlake2bNegativeAndStreamingParity(t: ^testing.Test) {
+	// Invalid output lengths (0, 65) and invalid key length (65) fail closed.
+	let emptyOut: Array[U8, 0] = Array.Zero()
+	let bigOut: Array[U8, 65] = Array.Zero()
+	match Blake2bInto(b"msg", emptyOut.AsSlice()) {
+		.Ok(_) => t.Assert(false, "0-byte blake2b outLen must fail")
+		.Err(_) => {}
+	}
+	match Blake2bInto(b"msg", bigOut.AsSlice()) {
+		.Ok(_) => t.Assert(false, "65-byte blake2b outLen must fail")
+		.Err(_) => {}
+	}
+	let badKey = List[U8].WithCapacity(65)
+	var ki: I64 = 0
+	for ki < 65 {
+		badKey.Push(0x55u8)
+		ki += 1
+	}
+	match Blake2bHasher.NewKeyed(badKey, 32) {
+		.Ok(_) => t.Assert(false, "65-byte blake2b key must fail")
+		.Err(_) => {}
+	}
+
+	// Streaming Blake2bHasher with prime chunking must match one-shot Blake2bInto bit-for-bit.
+	let payload = List[U8].WithCapacity(4099)
+	var i: I64 = 0
+	for i < 4099 {
+		payload.Push((i * 53 + 7 & 0xFF) as U8)
+		i += 1
+	}
+	let oneShot: Array[U8, 64] = Array.Zero()
+	match Blake2bInto(payload.AsSlice(), oneShot.AsSlice()) {
+		.Ok(_) => {}
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	var h = match Blake2bHasher.New(64) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	var pos: I64 = 0
+	for pos < payload.Len() {
+		let take = if payload.Len() - pos > 73 {
+			73
+		} else {
+			payload.Len() - pos
+		}
+		h.UpdateSlice(payload.AsSlice()[pos..pos + take])
+		pos += take
+	}
+	let streamed: Array[U8, 64] = Array.Zero()
+	match h.FinalizeIntoSlice(streamed.AsSlice()) {
+		.Ok(_) => {}
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Assert(ConstantTimeEqualSlices(oneShot.AsSlice(), streamed.AsSlice()))
+	h.Zeroize()
+}

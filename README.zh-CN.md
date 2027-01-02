@@ -23,7 +23,7 @@
 
 ```toml
 [dependencies]
-"lin-community/argon2" = "0.1.9"
+"lin-community/argon2" = "0.1.10"
 ```
 
 ## 使用示例
@@ -67,7 +67,7 @@ fun DeriveExample() -> List[U8] ! argon2.Argon2Error {
 
 ## 基准测试
 
-测试环境：Apple Silicon（`aarch64-macos`），`Lin 0.22.0-rc.1`（`lin bench --opt speed --samples 5 --time 300ms .`）：
+测试环境：Apple Silicon（`aarch64-macos`），`Lin 0.22.0`（`lin bench --opt speed --samples 5 --time 300ms .`）：
 
 | 基准项 | `0.1.4` 基线 | `0.1.5` 优化后 | 加速比 | 分配（`0.1.5`） |
 | --- | ---: | ---: | ---: | ---: |
